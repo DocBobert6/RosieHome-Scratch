@@ -46,9 +46,12 @@ dependencies {
     implementation("androidx.compose.ui:ui:1.12.1")
     implementation("androidx.compose.ui:ui-graphics:1.12.1")
     implementation("androidx.compose.foundation:foundation:1.12.1")
-    // Haze's own repo pairs Compose 1.12.1 with Material3 1.9.0; the
+    // Haze's own repo pairs Compose 1.12.1 with Material3; the version
+    // there (1.9.0) is JetBrains' org.jetbrains.compose.material3, NOT
+    // androidx — androidx material3's latest stable is 1.5.0 (verified
+    // from Google's maven-metadata on 2026-11-28; 1.9.0 404s). The
     // experiment uses Material3 only for Text.
-    implementation("androidx.compose.material3:material3:1.9.0")
+    implementation("androidx.compose.material3:material3:1.5.0")
     // Haze 2.1.0 — pinned by the experiment plan (haze, haze-blur, haze-glass).
     // Haze's Android target builds on androidx Compose 1.12.1 (verified from
     // the published Gradle module metadata on 2026-11-28), so plain
