@@ -20,11 +20,14 @@ import kotlinx.coroutines.flow.Flow
  * keyed on a DB schema-version stamp held in DataStore — not in DataStore
  * itself (see Prefs.KEY_LAYOUT_SEED_SCHEMA_VERSION).
  *
- * DB schema version: 1. Bump DATABASE_VERSION (and the seed stamp) when
- * the schema changes; destructive migration is acceptable in S1 — the
- * layout is re-seedable from code and restorable from a Rosie backup.
+ * DB schema version: 2 (S2 adds `pane` + `cell` so a workspace item
+ * knows which of the 7 panes and which of the 16 cells it sits in, and
+ * so pocket items — location "pocket" — carry their order. Bump
+ * DATABASE_VERSION (and the seed stamp) when the schema changes;
+ * destructive migration is acceptable in S1/S2 — the layout is
+ * re-seedable from code and restorable from a Rosie backup.
  */
-const val DATABASE_VERSION = 1
+const val DATABASE_VERSION = 2
 
 @Entity(tableName = "home_items")
 data class HomeItem(
@@ -37,6 +40,10 @@ data class HomeItem(
     @ColumnInfo(name = "order_index") val orderIndex: Int,
     /** "home" in S1 (pocket/drawer locations are S2+; the column exists now). */
     val location: String = "home",
+    /** S2: which of the 7 panes this workspace item sits on (3 = centre/Home; -1 for pocket). */
+    val pane: Int = 3,
+    /** S2: which of the 16 cells (0..15) on that pane; -1 = unplaced / pocket item. */
+    val cell: Int = -1,
     /** Label snapshot at seed/restore time (display only; LauncherApps is the live label). */
     val label: String = "",
 )
@@ -54,6 +61,24 @@ interface HomeItemDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(items: List<HomeItem>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: HomeItem): Long
+
+    @Query("SELECT * FROM home_items WHERE location = :location ORDER BY `order_index` ASC")
+    suspend fun getByLocation(location: String): List<HomeItem>
+
+    @Query("UPDATE home_items SET pane = :pane, cell = :cell, `order_index` = :orderIndex, location = :location WHERE id = :id")
+    suspend fun updatePosition(id: Long, pane: Int, cell: Int, orderIndex: Int, location: String)
+
+    @Query("DELETE FROM home_items WHERE componentName = :component AND location = :location")
+    suspend fun deleteByComponent(component: String, location: String)
+
+    @Query("UPDATE home_items SET label = :label WHERE componentName = :component AND location = :location")
+    suspend fun updateLabel(component: String, location: String, label: String)
+
+    @Query("SELECT MAX(`order_index`) FROM home_items WHERE location = 'pocket'")
+    suspend fun maxPocketOrder(): Int?
 
     @Query("DELETE FROM home_items")
     suspend fun deleteAll()

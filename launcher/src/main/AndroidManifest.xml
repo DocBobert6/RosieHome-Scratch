@@ -10,6 +10,7 @@
     <application
         android:name=".RosieApp"
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="Rosie Home"
         android:theme="@style/Theme.Rosie">

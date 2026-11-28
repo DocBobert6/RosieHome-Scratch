@@ -89,7 +89,7 @@ object SeedLog {
  * in the backup — can never come back empty.
  */
 object Backup {
-    const val FORMAT_VERSION = 1
+    const val FORMAT_VERSION = 2
 
     fun exportJson(items: List<HomeItem>): String {
         val arr = JSONArray()
@@ -100,6 +100,8 @@ object Backup {
                     .put("userSerial", item.userSerial)
                     .put("orderIndex", item.orderIndex)
                     .put("location", item.location)
+                    .put("pane", item.pane)
+                    .put("cell", item.cell)
                     .put("label", item.label),
             )
         }
@@ -125,7 +127,10 @@ object Backup {
             if (root.optString("format") != "rosie-home-backup") {
                 return RestoreResult(0, 0, false, "not a Rosie Home backup")
             }
-            if (root.optInt("version", -1) != FORMAT_VERSION) {
+            // S2: v1 backups (no pane/cell) are still accepted — their
+            // items land unplaced (cell=-1) and the homescreen assigns
+            // them the first free cells on the centre pane.
+            if (root.optInt("version", -1) !in listOf(1, FORMAT_VERSION)) {
                 return RestoreResult(0, 0, false, "unsupported backup version ${root.optInt("version", -1)}")
             }
             val arr = root.getJSONArray("items")
@@ -145,6 +150,8 @@ object Backup {
                         userSerial = o.optLong("userSerial", 0),
                         orderIndex = o.optInt("orderIndex", items.size),
                         location = o.optString("location", "home"),
+                        pane = o.optInt("pane", 3),
+                        cell = o.optInt("cell", -1),
                         label = o.optString("label", ""),
                     ),
                 )
