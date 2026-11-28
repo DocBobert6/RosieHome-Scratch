@@ -186,11 +186,12 @@ class S46WiredTest {
         // 200ms pending timer, so the menu opens while still held.
         composeRule.onNodeWithText("Other App").performTouchInput { down(center) }
         composeRule.mainClock.advanceTimeBy(700)
-        composeRule.onNodeWithText("Other App").performTouchInput { up() }
+        // No second injection block: the menu is already open, and
+        // re-querying "Other App" would be ambiguous (drawer row +
+        // menu title). The finger stays down; the menu is asserted
+        // as-is. (CI 46198703106: the up() block crashed on the
+        // ambiguous lookup, not on the menu.)
         composeRule.waitForIdle()
-        // Diagnostic: the full assertion message below only prints if
-        // this assertIsDisplayed passes; print the log first so a
-        // failure still shows whether the long-press fired at all.
         println("S46-DIAG menu logLines=$logLines")
         composeRule.onNodeWithText("Add to home").assertIsDisplayed()
         assertTrue(
@@ -211,6 +212,13 @@ class S46WiredTest {
         // 200ms pending timer would open the menu at 700ms — the move
         // below must win the race and start the drag instead.
         composeRule.mainClock.advanceTimeBy(600)
+        // Let the scroll-disable recomposition land (pendingApp set ->
+        // LazyColumn userScrollEnabled=false) WITHOUT advancing the
+        // clock past the 700ms menu timer: runOnIdle settles current
+        // work only. Without this, the list's armed scroll detector
+        // can consume the move first (CI 46198703106: pending logged,
+        // then "DRAG cancelled").
+        composeRule.runOnIdle {}
         composeRule.onNodeWithText("Other App").performTouchInput {
             moveBy(Offset(0f, 120f))
             up()
@@ -233,8 +241,13 @@ class S46WiredTest {
         composeRule.waitUntil(5000) {
             composeRule.onAllNodesWithText("Other App").fetchSemanticsNodes().isNotEmpty()
         }
+        println(
+            "S46-DIAG workspace cell bounds=" +
+                composeRule.onNodeWithText("Other App").getUnclippedBoundsInRoot(),
+        )
         composeRule.onNodeWithText("Other App").performTouchInput { down(center) }
         composeRule.mainClock.advanceTimeBy(600)
+        composeRule.runOnIdle {}
         composeRule.onNodeWithText("Other App").performTouchInput {
             moveBy(Offset(0f, 120f))
             up()
