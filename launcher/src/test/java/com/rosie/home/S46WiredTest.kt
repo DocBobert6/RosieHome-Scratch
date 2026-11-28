@@ -4,17 +4,19 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Process
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.fetchSemanticsNodes
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import com.rosie.home.data.LayoutRepository
 import com.rosie.home.data.Prefs
@@ -192,8 +194,8 @@ class S46WiredTest {
     fun drawerRowLongPressDragStartsDrag() {
         openDrawerWithApps()
         composeRule.onNodeWithText("Other App").performTouchInput {
-            down()
-            advanceTimeBy(700)
+            down(center)
+            advanceEventTime(700)
             moveBy(Offset(0f, 120f))
             up()
         }
@@ -216,8 +218,8 @@ class S46WiredTest {
             composeRule.onAllNodesWithText("Other App").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Other App").performTouchInput {
-            down()
-            advanceTimeBy(700)
+            down(center)
+            advanceEventTime(700)
             moveBy(Offset(0f, 120f))
             up()
         }
@@ -233,13 +235,12 @@ class S46WiredTest {
     @Test
     fun heroWidthIs347dpCentredOnThePage() {
         render(listOf(dialer(), otherApp()))
-        val density = composeRule.density.density
         val bounds = composeRule.onNodeWithTag("heroTile").getBoundsInRoot()
-        assertEquals(347f, bounds.width / density, 2f)
+        assertEquals(347f, bounds.width.value, 2f)
         // Centred on the page (which is centred in the viewport):
         // the hero centre is the screen centre.
         val rootWidth = composeRule.onRoot().getBoundsInRoot().width
-        assertEquals(rootWidth / 2f, bounds.center.x, 2f * density)
+        assertEquals(rootWidth.value / 2f, ((bounds.left + bounds.right) / 2).value, 2f)
     }
 
     // --- Pocket laid-out rects (audit issue 7) ---------------------------
@@ -254,24 +255,27 @@ class S46WiredTest {
         val dock = composeRule.onNodeWithTag("rosieDock").getBoundsInRoot()
         // The chord is the laid-out dock width (fillMaxWidth) — the
         // same width the composition used for the sagitta.
-        val chordDp = dock.width / density
+        val chordDp = dock.width.value
         val sagittaDp = arcSagittaDp(
             chordDp.dp, RosieTokens.ARC_RADIUS_DP,
         ).value
-        val bandPx = RosieTokens.DOCK_HEIGHT_DP.value * density
-        val sagittaPx = sagittaDp * density
+        val bandDp = RosieTokens.DOCK_HEIGHT_DP.value
         // The dock's laid-out top is band + sagitta below the strip's.
         assertEquals(
-            bandPx + sagittaPx, dock.top - strip.top, 1f * density,
+            bandDp + sagittaDp, (dock.top - strip.top).value, 1f,
         )
         // Second relation: the dock bottom sits one bar (68dp) below
         // the strip bottom (strip is band + 2×sagitta tall, dock is
         // band + sagitta, both ending at the section bottom).
-        assertEquals(bandPx, dock.bottom - strip.bottom, 1f * density)
-        // The deviation helper agrees with the laid-out rects.
+        assertEquals(bandDp, (dock.bottom - strip.bottom).value, 1f)
+        // The deviation helper agrees with the laid-out rects (its
+        // inputs are px, so the Dp values are scaled by density).
         assertEquals(
             0f,
-            pocketDockLaidOutDeviationPx(strip.top, dock.top, bandPx, sagittaPx),
+            pocketDockLaidOutDeviationPx(
+                strip.top.value * density, dock.top.value * density,
+                bandDp * density, sagittaDp * density,
+            ),
             1f * density,
         )
     }
