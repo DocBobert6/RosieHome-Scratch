@@ -6,7 +6,11 @@
 //   46158809877 failed on exactly that). Only the Compose compiler plugin
 //   is still applied, at 2.4.21 — the version Haze 2.1.0 itself uses.
 // - Haze 2.1.0 (2026-11-02) is the version in the experiment plan.
+// - KSP 2.3.13 (versions un-tied from Kotlin since 2.3.0) is the
+//   annotation-processing route on AGP 9: kapt is incompatible with
+//   AGP 9 built-in Kotlin. Room 2.8.5 is the latest 2.x, KSP-capable.
 plugins {
     id("com.android.application") version "9.5.0" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false
+    id("com.google.devtools.ksp") version "2.3.13" apply false
 }

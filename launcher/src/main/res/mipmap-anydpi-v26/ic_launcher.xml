@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Rosie Home launcher icon: the CONFIRMED maroon-rose home artwork
+     (workspace/rosie-home/icons/media-generation-rosie-home-icon-1-maroon-rose-0-3bad562b-fe48-463b-8008-a05feec3bea1.webp,
+     1600x1600), adapted — legacy mipmaps are the full-bleed artwork;
+     the adaptive foreground insets the artwork to the 66dp safe zone
+     on a transparent canvas over the Pearl Sky background, so no part
+     of the house or rose is ever cropped by the system mask. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/rosie_pearl" />
+    <foreground android:drawable="@drawable/rosie_icon_fg" />
+</adaptive-icon>

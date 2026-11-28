@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 rootProject.name = "rosie-blur-exp"
 include(":app")
 include(":spike")
+include(":launcher")

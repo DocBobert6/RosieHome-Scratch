@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Rosie accent blue (D-S6, the only accent blue, both themes). -->
+    <color name="rosie_blue">#1B83C4</color>
+    <!-- Pearl Sky tint (S0 T1-FIXED): the fixed pearl tint for light Rosie. -->
+    <color name="rosie_pearl">#F4F7FA</color>
+</resources>

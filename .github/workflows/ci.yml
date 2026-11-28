@@ -23,7 +23,7 @@ jobs:
         with:
           gradle-version: "9.6.0"
       - name: Build debug APKs
-        run: ./gradlew :app:assembleDebug :spike:assembleDebug --stacktrace
+        run: ./gradlew :app:assembleDebug :spike:assembleDebug :launcher:assembleDebug --stacktrace
       - name: Upload experiment APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -35,4 +35,10 @@ jobs:
         with:
           name: spike-debug-apk
           path: spike/build/outputs/apk/debug/spike-debug.apk
+          if-no-files-found: error
+      - name: Upload launcher APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-debug-apk
+          path: launcher/build/outputs/apk/debug/launcher-debug.apk
           if-no-files-found: error
