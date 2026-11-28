@@ -219,15 +219,17 @@ class S46WiredTest {
         // can consume the move first (CI 46198703106: pending logged,
         // then "DRAG cancelled").
         composeRule.runOnIdle {}
-        // Horizontal move: the drawer list scrolls VERTICALLY, so a
-        // downward move can be consumed by the list's armed scroll
-        // detector before the row's drag loop sees it (the vertical
-        // case is the scroll guard's job — device-proven only, see the
-        // build log). A horizontal move isolates the row-local
-        // long-press -> drag handoff itself, which is what this test
-        // pins: movedDp is direction-agnostic (getDistance()).
+        // Vertical, downward: the real device gesture (drag the app out of
+        // the drawer). The earlier "DRAG cancelled" on a vertical move (CI
+        // 46199862569) was NOT the list scroll eating it — it was the row's
+        // own combinedClickable: a non-null onLongClick makes
+        // detectTapGestures call consumeUntilUp() after 500ms, which eats
+        // every later move before the drag detector sees it. The rows now
+        // pass no onLongClick, so the move reaches the drag loop; the
+        // scroll-disable guard (scrollEnabled = pendingApp == null, landed
+        // via runOnIdle above) keeps the list from consuming it.
         composeRule.onNodeWithText("Other App").performTouchInput {
-            moveBy(Offset(120f, 0f))
+            moveBy(Offset(0f, 120f))
             up()
         }
         composeRule.waitForIdle()
@@ -261,7 +263,7 @@ class S46WiredTest {
         composeRule.mainClock.advanceTimeBy(600)
         composeRule.runOnIdle {}
         composeRule.onNodeWithText("Other App").performTouchInput {
-            moveBy(Offset(120f, 0f))
+            moveBy(Offset(0f, 120f))
             up()
         }
         composeRule.waitForIdle()

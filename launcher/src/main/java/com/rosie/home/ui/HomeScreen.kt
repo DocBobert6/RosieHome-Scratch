@@ -2265,11 +2265,16 @@ private fun WorkspacePane(
                                         }
                                         .combinedClickable(
                                             onClick = { rowGestures.onTap(app) },
-                                            // Long-press is owned by the
-                                            // detector above (it starts
-                                            // the pending menu/drag); the
-                                            // tap must not fire after it.
-                                            onLongClick = { },
+// NO onLongClick here — it must stay null. A non-null
+                                            // onLongClick makes detectTapGestures run its
+                                            // long-press path, which calls consumeUntilUp()
+                                            // after 500ms and eats every later move, so the
+                                            // drag detector above sees a consumed change
+                                            // and cancels ("DRAG cancelled" in CI
+                                            // 46199862569). With onLongClick null the tap
+                                            // detector only waits for the up, and the drag
+                                            // detector's consumption of the up after a
+                                            // long-press or drag suppresses the tap.
                                         )
                                 } else Modifier
                             ),
@@ -2458,7 +2463,11 @@ private fun PocketStrip(
                                         }
                                         .combinedClickable(
                                             onClick = { rowGestures.onTap(app) },
-                                            onLongClick = { },
+                                            // NO onLongClick — it must stay null (see the
+                                            // workspace cell: a non-null onLongClick makes
+                                            // detectTapGestures consumeUntilUp() after
+                                            // 500ms and eat every later move, cancelling
+                                            // the drag detector above).
                                         )
                                 } else Modifier
                             ),
@@ -2879,11 +2888,16 @@ private fun DrawerOverlay(
                             }
                             .combinedClickable(
                                 onClick = { rowGestures.onTap(app) },
-                                // Long-press is owned by the detector
-                                // above (it starts the pending
-                                // menu/drag); the tap must not fire
-                                // after it.
-                                onLongClick = { },
+                                // NO onLongClick here — it must stay null. A non-null
+                                // onLongClick makes detectTapGestures run its
+                                // long-press path, which calls consumeUntilUp()
+                                // after 500ms and eats every later move, so the
+                                // drag detector above sees a consumed change
+                                // and cancels ("DRAG cancelled" in CI
+                                // 46199862569). With onLongClick null the tap
+                                // detector only waits for the up, and the drag
+                                // detector's consumption of the up after a
+                                // long-press or drag suppresses the tap.
                             )
                             .padding(vertical = 6.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
