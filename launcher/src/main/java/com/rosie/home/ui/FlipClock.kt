@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.pointerInput
 // NOTE: awaitPointerEventScope is a member of PointerInputScope and
 // awaitPointerEvent a member of AwaitPointerEventScope — neither is
@@ -160,6 +161,33 @@ fun resolveMessagesComponent(context: Context): String? =
  * as before; without an affordance the behaviour is byte-for-byte the
  * old one (one phase, full [holdMs]). [affordanceMs] must be < [holdMs].
  */
+/**
+ * Wait for the finger to lift, but only up to [timeoutMs]: true on
+ * release, null on timeout (finger still down). An extension on
+ * AwaitPointerEventScope — NOT a local suspend fun inside
+ * awaitPointerEventScope: a local suspend fun may not call
+ * awaitPointerEvent() (restricted suspension — the member belongs to
+ * the outer scope, not to the local fun), which is exactly the
+ * compile error the first S4.6 push hit (CI 46195405876). The
+ * two-phase pressHold calls this once per phase.
+ */
+private suspend fun AwaitPointerEventScope.awaitRelease(
+    timeoutMs: Long,
+    downPos: Offset,
+    moveThresholdPx: Float,
+    onMoved: () -> Unit,
+): Boolean? = withTimeoutOrNull(timeoutMs) {
+    var released = false
+    while (!released) {
+        val ev = awaitPointerEvent()
+        for (change in ev.changes) {
+            if ((change.position - downPos).getDistance() > moveThresholdPx) onMoved()
+            if (!change.pressed) released = true
+        }
+    }
+    true
+}
+
 fun Modifier.pressHold(
     holdMs: Long,
     moveThresholdPx: Float,
@@ -179,23 +207,14 @@ fun Modifier.pressHold(
             var moved = false
             // Wait for release, but only up to a deadline: if the
             // timeout fires first, the finger is still down.
-            suspend fun awaitRelease(timeoutMs: Long): Boolean? =
-                withTimeoutOrNull(timeoutMs) {
-                    var released = false
-                    while (!released) {
-                        val ev = awaitPointerEvent()
-                        for (change in ev.changes) {
-                            if ((change.position - downPos).getDistance() > moveThresholdPx) moved = true
-                            if (!change.pressed) released = true
-                        }
-                    }
-                    true
-                }
+            // (awaitRelease is the top-level extension above.)
             // Phase A (affordance only): release before the affordance
             // point is a plain tap, exactly as before.
             val affordAt = affordanceMs?.takeIf { onHoldAffordance != null }
             var afforded = false
-            val releasedEarly = if (affordAt != null) awaitRelease(affordAt) else null
+            val releasedEarly = if (affordAt != null) {
+                awaitRelease(affordAt, downPos, moveThresholdPx) { moved = true }
+            } else null
             if (releasedEarly == true) {
                 if (!moved) onTap()
                 continue
@@ -209,7 +228,7 @@ fun Modifier.pressHold(
             // full time is the long-press. Wait for the finger to lift
             // before listening again.
             val remainingMs = if (affordAt != null) holdMs - affordAt else holdMs
-            val releasedInTime = awaitRelease(remainingMs)
+            val releasedInTime = awaitRelease(remainingMs, downPos, moveThresholdPx) { moved = true }
             if (releasedInTime == null) {
                 if (!moved) onLongPress()
                 var released = false
