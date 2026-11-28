@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.rosie.home.model.RosieApp
+import com.rosie.home.model.resolveLauncherComponentForIntent
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
@@ -117,18 +118,17 @@ object DemoWeather {
 /** One ring slot: a starter app, or null when it does not resolve on this device. */
 data class RingShortcut(val label: String, val app: RosieApp?)
 
-/** Resolve an intent to a "package/class" component string, or null. */
-fun resolveComponent(context: Context, intent: Intent): String? {
-    return try {
-        val info = context.packageManager.resolveActivity(
-            intent,
-            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY,
-        )?.activityInfo ?: return null
-        "${info.packageName}/${info.name}"
-    } catch (e: Exception) {
-        null
-    }
-}
+/**
+ * Resolve an intent to a LAUNCHER activity's "package/class" component
+ * string, or null. S4.4 (R-A): queryIntentActivities intersected with
+ * the LauncherApps list BY PACKAGE — never MATCH_DEFAULT_ONLY, which
+ * returns null when no default is set (not the same as "no app
+ * installed") and can resolve to a non-launcher activity the
+ * byComponent lookup then misses. One shared implementation in the
+ * model layer; this is just the UI-side name for it.
+ */
+fun resolveComponent(context: Context, intent: Intent): String? =
+    resolveLauncherComponentForIntent(context, intent)
 
 /** Resolve the system Clock app (AlarmClock) — the clock-tap target. */
 fun resolveClockComponent(context: Context): String? =
@@ -438,6 +438,9 @@ fun RingOverlay(
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // S4.4: one short line. The two-line onboarding copy
+            // ("Cosmetic only — no lockscreen…") is deleted — the ring
+            // is a hidden Easter egg for Robert, who already knows it.
             Text(
                 "Ring — drag a shortcut toward the centre to open it",
                 fontSize = 13.sp,
@@ -445,13 +448,6 @@ fun RingOverlay(
                 color = Color.White,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 24.dp),
-            )
-            Text(
-                "Cosmetic only — no lockscreen. Tap elsewhere to dismiss.",
-                fontSize = 11.sp,
-                color = Color.White.copy(alpha = 0.8f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
             )
             Box(
                 Modifier.size(300.dp),

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.rosie.home.ui.RosieTokens
 import kotlinx.coroutines.flow.first
@@ -28,6 +29,13 @@ object Prefs {
     val KEY_WALLPAPER = intPreferencesKey("wallpaper_choice")
     /** S4 flip-clock visibility: true = shown (default), false = hidden. Position is locked either way. */
     val KEY_CLOCK_VISIBLE = booleanPreferencesKey("clock_visible")
+    /** S4.4 Phone picker: flattened "package/class" of the dialer the user chose, or absent. */
+    val KEY_PHONE_APP_COMPONENT = stringPreferencesKey("phone_app_component")
+    /** S4.4 seed bookkeeping: how many starters the last seed run inserted.
+     * A seed that inserted 0 must NOT count as done (see LayoutRepository) —
+     * without this, a 0-insert seed (S4.1) stamps the schema version and the
+     * starter set can never appear on that device again. */
+    val KEY_SEED_INSERTED_COUNT = intPreferencesKey("layout_seed_inserted_count")
 
     suspend fun seedSchemaVersion(context: Context): Int =
         context.rosieDataStore.data.map { it[KEY_LAYOUT_SEED_SCHEMA_VERSION] ?: 0 }.first()
@@ -62,5 +70,22 @@ object Prefs {
 
     suspend fun setClockVisible(context: Context, visible: Boolean) {
         context.rosieDataStore.edit { it[KEY_CLOCK_VISIBLE] = visible }
+    }
+
+    suspend fun phoneAppComponent(context: Context): String? =
+        context.rosieDataStore.data.map { it[KEY_PHONE_APP_COMPONENT] }.first()
+
+    suspend fun setPhoneAppComponent(context: Context, component: String?) {
+        context.rosieDataStore.edit {
+            if (component == null) it.remove(KEY_PHONE_APP_COMPONENT)
+            else it[KEY_PHONE_APP_COMPONENT] = component
+        }
+    }
+
+    suspend fun seedInsertedCount(context: Context): Int =
+        context.rosieDataStore.data.map { it[KEY_SEED_INSERTED_COUNT] ?: 0 }.first()
+
+    suspend fun setSeedInsertedCount(context: Context, count: Int) {
+        context.rosieDataStore.edit { it[KEY_SEED_INSERTED_COUNT] = count }
     }
 }

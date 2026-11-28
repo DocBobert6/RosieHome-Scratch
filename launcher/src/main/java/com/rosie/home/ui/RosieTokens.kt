@@ -64,10 +64,12 @@ object RosieTokens {
     /** Tier 3 fallback fill, dark: near-opaque Flint. */
     val FALLBACK_FILL_DARK = Color(0xFF161616).copy(alpha = 0.97f)
 
-    /** Phone pill (S4.2): no separate fill any more — the pill is white
-     *  handset + white "Phone" drawn directly on the dock glass, with no
-     *  lighter capsule of its own (S4.1 audit §3.3). These tokens are
-     *  deleted with the capsule; the dock material IS the pill material. */
+    /** Phone pill (S4.4): the subtle frost pill is back (mock
+     *  .dock .centre / D-S30) — same dock material, slightly more
+     *  blur, thin white border. Its style lives in
+     *  ui/RosieMaterial.kt rosiePhonePillStyle (blur 24dp light /
+     *  22dp dark, tint alpha 0.72 / 0.88) — NEVER a blue fill. The S4.2
+     *  removal ("no separate capsule") was the wrong read of the mock. */
 
     val SLOT_LABEL = Color(0xFF16324A)
     val PAGE_BEHIND = Color(0xFF0A0A0B)

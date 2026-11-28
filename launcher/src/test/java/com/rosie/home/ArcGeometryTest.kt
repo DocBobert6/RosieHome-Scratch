@@ -1,9 +1,13 @@
 package com.rosie.home
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.rosie.home.ui.arcDropPx
 import com.rosie.home.ui.arcPointAt
 import com.rosie.home.ui.arcSagittaDp
+import com.rosie.home.ui.dockGlassShape
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -25,6 +29,12 @@ import org.junit.Test
  * gave 116dp of rise and a 188dp-tall dome. 880dp gives ~24dp of rise
  * over the 411dp dock chord, so the dock is ~92dp tall at the centre
  * (~10% of the 923dp screen) and holds the full 68dp bar at the edges.
+ *
+ * S4.4: dockGlassShapeIsRectangular pins the HAZE GLASS shape too —
+ * the S4.3 tests modelled only the clip and missed the 50dp-rounded
+ * Haze shape that rounded the dock's bottom corners on device. The
+ * test still cannot see rendered pixels; the device frame remains the
+ * eye-check for "square bottom corners, no grass below them".
  *
  * What this does NOT prove: pixels on Robert's phone. The device frame
  * is still the eye-check for "reads as curved", "a bar not a lens"
@@ -130,5 +140,29 @@ class ArcGeometryTest {
         val pocketSagitta = arcSagittaDp(387.dp, 880.dp).value
         val pocketEdgeHeight = (barDp + pocketSagitta) - pocketSagitta
         assertEquals(barDp, pocketEdgeHeight, 0.5f)
+    }
+
+    @Test
+    fun dockGlassShapeIsRectangular() {
+        // S4.4 (the S4.3 lesson): dockIsABarNotALens above pins only
+        // the CLIP's arithmetic (RosieArcShape: arc top + straight
+        // sides + flat bottom). The VISIBLE outline is clip ∩ HAZE
+        // SHAPE — and the Haze shape was RoundedCornerShape(50), so
+        // the dock's bottom corners rendered rounded 50dp on Robert's
+        // phone while every geometry test passed. The dock + Pocket
+        // Haze glass shape MUST be a rectangle: 0dp corners, all four.
+        // The Pocket wears the same style (dockGlassStyle), so one
+        // shape covers both.
+        val shape = dockGlassShape()
+        assertEquals(RoundedCornerShape(0.dp), shape)
+        // Bottom corners specifically: the 50dp rounding showed at the
+        // bottom (the top is cut by the arc clip either way). Resolve
+        // each corner to px at the 10a density and demand exactly 0.
+        val density = Density(2.625f)
+        val size = Size(1080f, 200f)
+        assertEquals(0f, shape.bottomStart.toPx(size, density), 0.001f)
+        assertEquals(0f, shape.bottomEnd.toPx(size, density), 0.001f)
+        assertEquals(0f, shape.topStart.toPx(size, density), 0.001f)
+        assertEquals(0f, shape.topEnd.toPx(size, density), 0.001f)
     }
 }

@@ -2,10 +2,10 @@ package com.rosie.home.data
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.provider.AlarmClock
 import android.provider.MediaStore
 import androidx.core.net.toUri
+import com.rosie.home.model.resolveLauncherComponentForIntent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -39,10 +39,16 @@ object StarterSet {
 
     data class ResolvedStarter(val label: String, val componentName: String, val userSerial: Long)
 
-    /** Resolve the four starters against the live system. Returns only what resolved. */
+    /** Resolve the four starters against the live system. Returns only what resolved.
+     * S4.4 (R-A): resolves with queryIntentActivities intersected with
+     * the LauncherApps list BY PACKAGE (see
+     * model.resolveLauncherComponentForIntent) — never
+     * MATCH_DEFAULT_ONLY, which returns null when no default is set
+     * and reads as "not resolvable" although the app is installed.
+     * The returned component is always a LAUNCHER activity, so the
+     * seed's byComponent lookup can never miss it. */
     suspend fun resolve(context: Context): List<ResolvedStarter> =
         withContext(Dispatchers.IO) {
-            val pm = context.packageManager
             val out = mutableListOf<ResolvedStarter>()
             val candidates = listOf(
                 "Phone" to phoneIntent(),
@@ -51,17 +57,11 @@ object StarterSet {
                 "Clock" to clockIntent(),
             )
             for ((label, intent) in candidates) {
-                val resolved = try {
-                    pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-                        ?.activityInfo
-                } catch (e: Exception) {
-                    null
-                }
-                if (resolved == null) {
+                val component = resolveLauncherComponentForIntent(context, intent)
+                if (component == null) {
                     SeedLog.log("SEED $label: not resolvable on this device — skipped")
                     continue
                 }
-                val component = "${resolved.packageName}/${resolved.name}"
                 out.add(ResolvedStarter(label, component, 0L))
                 SeedLog.log("SEED $label: $component")
             }

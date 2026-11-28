@@ -2,7 +2,11 @@ package com.rosie.home.model
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.LauncherApps
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Process
 import android.os.UserHandle
@@ -113,43 +117,166 @@ class AppModel(private val context: Context) {
     }
 
     /**
-     * S4.2: every failure step logs (tag RosieIcons). The S4.1 audit
-     * could not pin why drawer icons were letter tiles because this
-     * function swallowed all three failure modes silently: no matching
-     * LauncherActivityInfo, getIcon returning null, and toBitmap
-     * throwing (logged by the caller in HomeScreen).
+     * S4.4 icon cache, keyed by flattened component. Only successful
+     * bitmaps are cached — a failed load is re-attempted on the next
+     * pass instead of being frozen as a permanent letter tile. Pruned
+     * to the current app list on every loadIcons pass, so uninstalled
+     * apps never accumulate bitmaps here.
      */
-    fun iconFor(app: RosieApp, densityDpi: Int): android.graphics.drawable.Drawable? {
-        val info = try {
-            launcherApps.getActivityList(null, app.user)
-                .firstOrNull { it.componentName == app.component }
+    private val iconBitmapCache = mutableMapOf<String, Bitmap>()
+
+    /**
+     * S4.4: load every app's icon bitmap in ONE pass. ONE
+     * `getActivityList` per profile (the S4.3 code did one IPC query
+     * per app, per composition — 100+ queries on the composition
+     * thread), on the caller's thread (the caller runs this off the
+     * composition thread — see HomeScreen). Fallback chain per app,
+     * each step logged (tag RosieIcons) and the FIRST failure kept in
+     * the result so Diagnostics can pin the step on device:
+     *   1. Rosie custom icon from the mapping table (empty in S4.4 —
+     *      S5b owns the artwork; the lookup still runs, so the table
+     *      is wired, not dead code).
+     *   2. LauncherActivityInfo.getIcon(densityDpi).
+     *   3. PackageManager.getActivityIcon(component).
+     *   4. PackageManager.getApplicationIcon(package).
+     * Step 5, toBitmapSafe, guards the AdaptiveIconDrawable
+     * intrinsic-size failure (intrinsic -1/0/oversized). The letter
+     * tile stays only as the last-resort fallback in the UI when all
+     * of the above fail — it must never be the normal case again.
+     */
+    fun loadIcons(apps: List<RosieApp>, densityDpi: Int): IconLoadResult {
+        val pm = context.packageManager
+        val wanted = apps.map { it.component.flattenToString() }.toSet()
+        synchronized(iconBitmapCache) {
+            iconBitmapCache.keys.retainAll(wanted)
+        }
+        // One getActivityList per profile -> component -> info.
+        val infoByComponent = mutableMapOf<String, android.content.pm.LauncherActivityInfo>()
+        val profiles = try {
+            userManager.userProfiles
         } catch (e: Exception) {
-            android.util.Log.d(
-                "RosieIcons",
-                "iconFor ${app.label}: getActivityList threw ${e.javaClass.simpleName}",
-            )
-            return null
+            listOf(Process.myUserHandle())
         }
-        if (info == null) {
-            android.util.Log.d(
-                "RosieIcons",
-                "iconFor ${app.label}: no LauncherActivityInfo for ${app.component.flattenToString()}",
-            )
-            return null
+        for (handle in profiles) {
+            val list = try {
+                launcherApps.getActivityList(null, handle)
+            } catch (e: Exception) {
+                android.util.Log.d(
+                    "RosieIcons",
+                    "loadIcons: getActivityList threw ${e.javaClass.simpleName} for profile $handle",
+                )
+                continue
+            }
+            for (info in list) {
+                infoByComponent.putIfAbsent(info.componentName.flattenToString(), info)
+            }
         }
-        val icon = try {
-            info.getIcon(densityDpi)
+        val out = mutableMapOf<String, Bitmap?>()
+        var firstFailure: String? = null
+        for (app in apps) {
+            val key = app.component.flattenToString()
+            val cached = synchronized(iconBitmapCache) { iconBitmapCache[key] }
+            if (cached != null) {
+                out[key] = cached
+                continue
+            }
+            // Per-app failure reason: only promoted to firstFailure if
+            // the app ends with NO bitmap (a step that fails but is
+            // rescued by a later fallback is not a failure).
+            var appFailure: String? = null
+            var drawable: Drawable? = null
+            var step = "no icon source"
+            // 1. Rosie custom icon (mapping table — empty in S4.4).
+            val customRes = RosieIconMap.customIconResFor(app.label.toString())
+            if (customRes != null) {
+                drawable = try {
+                    context.getDrawable(customRes)
+                } catch (e: Exception) {
+                    appFailure = "custom icon res $customRes threw ${e.javaClass.simpleName}"
+                    null
+                }
+                if (drawable != null) step = "custom"
+            }
+            // 2. LauncherActivityInfo.getIcon.
+            if (drawable == null) {
+                val info = infoByComponent[key]
+                if (info == null) {
+                    appFailure = "no LauncherActivityInfo"
+                } else {
+                    var threw: Exception? = null
+                    drawable = try {
+                        info.getIcon(densityDpi)
+                    } catch (e: Exception) {
+                        threw = e
+                        null
+                    }
+                    when {
+                        threw != null -> appFailure = "getIcon threw ${threw.javaClass.simpleName}"
+                        drawable == null -> appFailure = "getIcon returned null"
+                        else -> step = "launcher"
+                    }
+                }
+            }
+            // 3. PackageManager activity icon.
+            if (drawable == null) {
+                drawable = try {
+                    pm.getActivityIcon(app.component)
+                } catch (e: Exception) {
+                    null
+                }
+                if (drawable != null) step = "pm-activity"
+            }
+            // 4. PackageManager application icon.
+            if (drawable == null) {
+                drawable = try {
+                    pm.getApplicationIcon(app.component.packageName)
+                } catch (e: Exception) {
+                    appFailure = "all icon sources failed (${appFailure ?: e.javaClass.simpleName})"
+                    null
+                }
+                if (drawable != null) step = "pm-app"
+            }
+            val bitmap = drawable?.toBitmapSafe()
+            if (bitmap == null) {
+                if (drawable != null) appFailure = "toBitmapSafe failed (step=$step)"
+                if (appFailure != null) {
+                    if (firstFailure == null) {
+                        firstFailure = "$appFailure for ${app.label} ($key)"
+                    }
+                    android.util.Log.d("RosieIcons", "loadIcons: $appFailure for ${app.label}")
+                }
+                out[key] = null
+            } else {
+                out[key] = bitmap
+                synchronized(iconBitmapCache) { iconBitmapCache[key] = bitmap }
+            }
+        }
+        val loaded = out.values.count { it != null }
+        android.util.Log.d("RosieIcons", "loadIcons: loaded $loaded/${apps.size} (first failure: ${firstFailure ?: "none"})")
+        return IconLoadResult(out, loaded, apps.size, firstFailure)
+    }
+
+    /**
+     * S4.4 Phone picker source: dialer-capable apps, from
+     * `queryIntentActivities(ACTION_DIAL, 0)` intersected with the
+     * LauncherApps list BY PACKAGE (not exact activity — the DIAL
+     * handler need not be a launcher activity itself). One entry per
+     * package, sorted by label. Zero entries means no dialer is
+     * installed — the picker then shows a Play Store search, never a
+     * bare toast.
+     */
+    fun queryDialers(): List<RosieApp> {
+        val pm = context.packageManager
+        val dialable = try {
+            pm.queryIntentActivities(Intent(Intent.ACTION_DIAL), 0)
         } catch (e: Exception) {
-            android.util.Log.d(
-                "RosieIcons",
-                "iconFor ${app.label}: getIcon threw ${e.javaClass.simpleName}",
-            )
-            null
+            emptyList()
         }
-        if (icon == null) {
-            android.util.Log.d("RosieIcons", "iconFor ${app.label}: getIcon returned null")
-        }
-        return icon
+        if (dialable.isEmpty()) return emptyList()
+        val packages = dialable.mapNotNull { it.activityInfo?.packageName }.toSet()
+        return loadApps()
+            .filter { it.component.packageName in packages }
+            .distinctBy { it.component.packageName }
     }
 
     fun launch(app: RosieApp): Boolean {
@@ -168,4 +295,103 @@ class AppModel(private val context: Context) {
     fun unregisterCallback(callback: LauncherApps.Callback) {
         launcherApps.unregisterCallback(callback)
     }
+}
+
+/**
+ * S4.4: resolve an intent to a LAUNCHER activity's flattened
+ * "package/class" string, or null. Uses
+ * `queryIntentActivities(intent, 0)` intersected with the
+ * LauncherApps list BY PACKAGE — never `MATCH_DEFAULT_ONLY`
+ * (R-A, S4.3 diagnosis): MATCH_DEFAULT_ONLY returns null when no
+ * default is set, which is not the same as "no app installed",
+ * and it can resolve to a non-launcher activity that the
+ * byComponent lookup then misses. The package intersection fixes
+ * both: any handler package with a launcher activity resolves to
+ * that launcher activity. The first query result (system-preferred
+ * order) whose package has a launcher activity wins.
+ * Top-level so Backup.StarterSet and the FlipClock resolvers share
+ * the one implementation.
+ */
+fun resolveLauncherComponentForIntent(context: Context, intent: Intent): String? {
+    val pm = context.packageManager
+    val candidates = try {
+        pm.queryIntentActivities(intent, 0)
+    } catch (e: Exception) {
+        return null
+    } ?: return null
+    if (candidates.isEmpty()) return null
+    val launcherApps =
+        context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
+            ?: return null
+    val userManager =
+        context.getSystemService(Context.USER_SERVICE) as? UserManager
+    val profiles = try {
+        userManager?.userProfiles ?: listOf(Process.myUserHandle())
+    } catch (e: Exception) {
+        listOf(Process.myUserHandle())
+    }
+    val byPackage = mutableMapOf<String, String>()
+    for (handle in profiles) {
+        val list = try {
+            launcherApps.getActivityList(null, handle)
+        } catch (e: Exception) {
+            continue
+        }
+        for (info in list) {
+            byPackage.putIfAbsent(
+                info.componentName.packageName,
+                info.componentName.flattenToString(),
+            )
+        }
+    }
+    for (resolveInfo in candidates) {
+        val pkg = resolveInfo.activityInfo?.packageName ?: continue
+        byPackage[pkg]?.let { return it }
+    }
+    return null
+}
+
+/**
+ * S4.4: draw any icon drawable into a bitmap, or null on failure.
+ * AdaptiveIconDrawable reports an intrinsic size of -1 (and some
+ * icons report 0 or an oversized intrinsic); both used to flow
+ * into Bitmap.createBitmap unguarded. The size is clamped to
+ * 1..512px and the draw is guarded, so a bad drawable fails one
+ * app's icon instead of the whole load.
+ */
+fun Drawable.toBitmapSafe(sizePx: Int = 96): Bitmap? {
+    return try {
+        val w = intrinsicWidth.takeIf { it > 0 }?.coerceIn(1, 512) ?: sizePx
+        val h = intrinsicHeight.takeIf { it > 0 }?.coerceIn(1, 512) ?: sizePx
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        // mutate() first: a drawable from getDrawable() can be a
+        // shared constant-state instance — never move its bounds
+        // for anyone else.
+        mutate()
+        setBounds(0, 0, w, h)
+        draw(canvas)
+        bitmap
+    } catch (e: Exception) {
+        android.util.Log.d(
+            "RosieIcons",
+            "toBitmapSafe FAILED (${e.javaClass.simpleName})",
+        )
+        null
+    }
+}
+
+/** Result of one icon load pass: the bitmaps plus the counts and the
+ * first failure, so the step is pinned on device (Diagnostics +
+ * event log), not only in logcat that nobody reads. */
+data class IconLoadResult(
+    val bitmaps: Map<String, Bitmap?>,
+    val loaded: Int,
+    val total: Int,
+    /** e.g. "getIcon threw SecurityException for Foo" — null when all loaded. */
+    val firstFailure: String?,
+) {
+    val summary: String
+        get() = "loaded $loaded/$total" +
+            (firstFailure?.let { ", first failure: $it" } ?: ", no failures")
 }

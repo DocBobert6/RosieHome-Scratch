@@ -12,8 +12,10 @@ import kotlinx.coroutines.withContext
 /**
  * S1 layout repository (manual DI — one repository, built in MainActivity).
  * Owns Room + the seed stamp. Seeding is idempotent: it runs only when
- * the stored stamp differs from DATABASE_VERSION, so a restore, a
- * re-install, or a second launch can never duplicate the starter set.
+ * the stored stamp differs from DATABASE_VERSION, or when a previous
+ * seed inserted 0 starters into an empty DB (S4.4 — a 0-insert seed is
+ * never stamped as done), so a restore, a re-install, or a second
+ * launch can never duplicate the starter set.
  */
 class LayoutRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -23,13 +25,36 @@ class LayoutRepository(context: Context) {
 
     val items: Flow<List<HomeItem>> = dao.observeAll()
 
-    /** Seed the starter set on first run (or after a schema bump). Returns what was seeded. */
+    /** Seed the starter set on first run (or after a schema bump). Returns what was seeded.
+     *
+     * S4.4 seed-stamp rule (S4.3 diagnosis 1b): a seed that resolved
+     * NOTHING must NOT be stamped as done. S4.1 stamped a 0-insert
+     * seed (stamp=2, 0 starters), so the starter set could never
+     * appear on that device again in any S4.x build. Now: the stamp is
+     * written only when at least one starter resolved, the inserted
+     * count is recorded (Prefs.KEY_SEED_INSERTED_COUNT), and a stamped
+     * seed with 0 inserted AND an empty DB re-runs on the next launch
+     * — which is exactly the state Robert's phone is in. A stamped
+     * seed that inserted >0, or a DB that already holds placed items
+     * (the user has arranged apps — never re-add starters on top),
+     * still counts as done. No DATABASE_VERSION bump: no schema
+     * change, so no migration is needed. */
     fun seedIfNeeded(onDone: (List<StarterSet.ResolvedStarter>, Boolean) -> Unit) {
         scope.launch {
             val stamp = Prefs.seedSchemaVersion(appContext)
-            if (stamp == DATABASE_VERSION) {
+            val seededCount = Prefs.seedInsertedCount(appContext)
+            val existingCount = dao.count()
+            val alreadyDone = stamp == DATABASE_VERSION &&
+                (seededCount > 0 || existingCount > 0)
+            if (alreadyDone) {
                 withContext(Dispatchers.Main) { onDone(emptyList(), false) }
                 return@launch
+            }
+            if (stamp == DATABASE_VERSION) {
+                SeedLog.log(
+                    "SEED re-running: previous seed inserted $seededCount with " +
+                        "$existingCount items placed — not stamped as done",
+                )
             }
             val resolved = StarterSet.resolve(appContext)
             val existing = dao.getAll()
@@ -52,7 +77,13 @@ class LayoutRepository(context: Context) {
                     )
                 }
             if (toInsert.isNotEmpty()) dao.insertAll(toInsert)
-            Prefs.markSeeded(appContext, DATABASE_VERSION)
+            Prefs.setSeedInsertedCount(appContext, toInsert.size)
+            if (resolved.isNotEmpty()) {
+                Prefs.markSeeded(appContext, DATABASE_VERSION)
+            } else {
+                // 0 resolved: do NOT stamp — the seed retries next launch.
+                SeedLog.log("SEED done: 0 resolved — NOT stamping, will retry next launch")
+            }
             SeedLog.log("SEED done: ${toInsert.size} inserted, ${resolved.size - toInsert.size} already present, stamp=$DATABASE_VERSION")
             withContext(Dispatchers.Main) { onDone(resolved, true) }
         }

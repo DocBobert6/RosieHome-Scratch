@@ -320,20 +320,95 @@ class RosieArcBandShape(private val radiusPx: Float, private val bandPx: Float) 
 }
 
 /**
+ * S4.4 — the Haze glass shape for the dock AND the Pocket. It MUST be a
+ * RECTANGLE: RoundedCornerShape(0.dp), all four corners 0dp.
+ *
+ * Why this function exists (the S4.3 lesson): the S4.3 geometry test
+ * pinned only the CLIP's arithmetic (RosieArcShape: arc top + straight
+ * sides + flat bottom), while the Haze glass shape was
+ * RoundedCornerShape(50). Haze only draws its background/blur INSIDE
+ * the shape it is given, so the visible outline is the intersection
+ * clip ∩ Haze shape — and the dock's bottom corners rendered rounded
+ * 50dp on Robert's phone while every test passed. The clip can only
+ * remove, never add: with a rectangular glass shape the clip defines
+ * the ENTIRE visible outline (arc top, vertical sides, flat bottom,
+ * square corners). ArcGeometryTest.dockGlassShapeIsRectangular pins
+ * this shape; the Pocket wears the same style (dockGlassStyle), so one
+ * shape covers both.
+ */
+fun dockGlassShape(): RoundedCornerShape = RoundedCornerShape(0.dp)
+
+/** The dock + Pocket glass style: the same material as before, with the
+ * rectangular Haze shape (see dockGlassShape). Null for OPAQUE tier. */
+fun dockGlassStyle(dark: Boolean, tier: MaterialTier): GlassStyle? =
+    rosieGlassStyle(dark, tier, dockGlassShape())
+
+/**
+ * Phone pill glass (D-S30 / mock `.dock .centre`): the SAME dock
+ * material, slightly more blur (24dp light / 22dp dark), tint alpha
+ * 0.72 light / 0.88 dark, capsule shape, thin white border drawn by the
+ * caller. NEVER a blue fill. Null for OPAQUE tier (caller falls back
+ * to the Tier-3 fill). The S4.2 pill removal ("no separate capsule")
+ * was the wrong read of the mock: the mock HAS a subtle frost pill.
+ */
+fun rosiePhonePillStyle(dark: Boolean, tier: MaterialTier): GlassStyle? {
+    if (tier == MaterialTier.OPAQUE) return null
+    val reduced = tier == MaterialTier.REDUCED
+    return if (!dark) {
+        GlassStyle.clear.then {
+            tint(RosieTokens.PEARL.copy(alpha = if (reduced) 0.82f else 0.72f))
+            shape(RoundedCornerShape(50))
+            optics {
+                copy(
+                    refractionStrength = 0.40f,
+                    refractionHeightFraction = 0.15f,
+                    blurRadius = OpticalSizeValue.Fixed(if (reduced) 12.dp else 24.dp),
+                )
+            }
+            specularIntensity(0.48f)
+            hovered { lightingIntensity(0f); scale(1f) }
+            focused { lightingIntensity(0f); scale(1f) }
+            pressed { lightingIntensity(0f); scale(1f) }
+        }
+    } else {
+        GlassStyle.clear.then {
+            tint(RosieTokens.FLINT.copy(alpha = if (reduced) 0.94f else 0.88f))
+            shape(RoundedCornerShape(50))
+            optics {
+                copy(
+                    refractionStrength = 0.45f,
+                    refractionHeightFraction = 0.15f,
+                    blurRadius = OpticalSizeValue.Fixed(if (reduced) 11.dp else 22.dp),
+                )
+            }
+            specularIntensity(0.42f)
+            edgeShadow(Color.Black.copy(alpha = 0.25f))
+            ambientResponse(0.22f)
+            contrast(0.12f)
+            whitePoint(-0.18f)
+            chromaMultiplier(1f)
+            hovered { lightingIntensity(0f); scale(1f) }
+            focused { lightingIntensity(0f); scale(1f) }
+            pressed { lightingIntensity(0f); scale(1f) }
+        }
+    }
+}
+
+/**
  * The Rosie glass style for one surface. Returns null for OPAQUE — the
  * caller must use the Tier-3 fallback fill instead (and say so).
  * [shape] is the glass shape: Haze 2.1.0's `shape()` takes a
  * RoundedCornerShape ONLY (verified against the 2.1.0 AAR — there is no
- * general-Shape overload), so the dock/pocket use RoundedCornerShape(50)
- * exactly as the spike and the experiment did, while the VISIBLE outline
- * is the arc clip (RosieArcShape). The glass's own refraction band
- * therefore follows a rounded rect inside the arc clip, not the arc
- * itself — that Haze limitation STANDS (no API to fix it). What S4.2
- * changes: the VISIBLE rim is now drawn by hand as a light stroke
- * following the true arc (see RosieDock / PocketStrip in HomeScreen.kt),
- * so the rim the eye sees follows the arc even though Haze's internal
- * refraction band does not. The drawer sheet is full-bleed:
- * RoundedCornerShape(0).
+ * general-Shape overload), so the dock/pocket pass dockGlassShape()
+ * (a rectangle, 0dp corners — S4.4; the VISIBLE outline is the arc
+ * clip, RosieArcShape) and the drawer sheet passes
+ * RoundedCornerShape(0). The glass's own refraction band therefore
+ * follows a rectangle inside the arc clip, not the arc itself — that
+ * Haze limitation STANDS (no API to fix it). What S4.2 changes: the
+ * VISIBLE rim is now drawn by hand as a light stroke following the
+ * true arc (see RosieDock / PocketStrip in HomeScreen.kt), so the rim
+ * the eye sees follows the arc even though Haze's internal refraction
+ * band does not. The drawer sheet is full-bleed: RoundedCornerShape(0).
  */
 fun rosieGlassStyle(dark: Boolean, tier: MaterialTier, shape: RoundedCornerShape): GlassStyle? {
     if (tier == MaterialTier.OPAQUE) return null

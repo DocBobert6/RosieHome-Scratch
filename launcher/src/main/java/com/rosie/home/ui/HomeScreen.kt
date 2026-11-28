@@ -2,15 +2,15 @@ package com.rosie.home.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.Drawable
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -84,9 +84,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.net.toUri
 import com.rosie.home.R
 import com.rosie.home.data.HomeItem
 import com.rosie.home.data.LayoutRepository
+import com.rosie.home.data.Prefs
 import com.rosie.home.model.AppModel
 import com.rosie.home.model.RosieApp
 import dev.chrisbanes.haze.ExperimentalHazeApi
@@ -96,8 +98,10 @@ import dev.chrisbanes.haze.glass.GlassStyle
 import dev.chrisbanes.haze.glass.hazeGlass
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -127,11 +131,20 @@ import kotlin.math.roundToInt
  *   pocket > workspace cell > dock, one log line per registration
  *   (first sighting) and per drop. Drop on an occupied cell is
  *   REJECTED with feedback + bounce-back, never silently stacked.
- *   The Pocket stays OPEN during a drag (the 2.2 bug must not recur).
+ *   S4.4: a drag NEVER changes the layout — the drawer stays open at
+ *   drag start (it dismisses only once the drag has moved 24dp, i.e.
+ *   once it has actually left the drawer), the Pocket never opens or
+ *   closes on drag start, and the Edit/Remove pills float as an
+ *   overlay instead of taking space in the Column — so the workspace
+ *   geometry is frozen for the whole drag and a cell aimed at stays
+ *   under the finger. The Pocket wins a drop only for points
+ *   genuinely inside its rect while it is open (a stale pocket rect
+ *   from an earlier session cannot steal a bottom-row drop).
  * - Basic drawer: alphabetical, search at top, launch, drag-to-home.
  *   No prediction row, no ranking engine.
- * - Edit / Remove pills at the bottom while dragging; predictive back
- *   (BackHandler + enableOnBackInvokedCallback in the manifest).
+ * - Edit / Remove pills float ABOVE the dock while dragging (overlay
+ *   — they take no layout space, so the grid never moves); predictive
+ *   back (BackHandler + enableOnBackInvokedCallback in the manifest).
  *
  * MATERIAL (S3, real Rosie material): one HazeState per screen; the
  * dock, Pocket, drawer sheet and Phone pill wear GlassStyle.clear over
@@ -197,22 +210,22 @@ fun HomeScreen(
     val pocketItems = remember(layoutItems) { layoutItems.filter { it.location == "pocket" }.sortedBy { it.orderIndex } }
     val byComponent = remember(apps) { apps.associateBy { it.component.flattenToString() } }
     val densityDpi = context.resources.displayMetrics.densityDpi
-    // S4.2: icon load failures are logged, not silently letter-tiled.
-    // iconFor logs the getIcon step (AppModel); the toBitmap step logs
-    // here — the S4.1 audit could not pin which step failed because
-    // neither logged anything.
-    val iconBitmaps = remember(apps, densityDpi) {
-        apps.associate { app ->
-            app.component.flattenToString() to try {
-                appModel.iconFor(app, densityDpi)?.toBitmap()
-            } catch (e: Exception) {
-                android.util.Log.d(
-                    "RosieIcons",
-                    "toBitmap FAILED ${app.label} (${app.component.flattenToString()}): ${e.javaClass.simpleName}",
-                )
-                null
-            }
-        }
+    // S4.4: icons load OFF the composition thread, one getActivityList
+    // per profile, cached by component (AppModel.loadIcons) — the S4.3
+    // code did one IPC query per app inside a remember() on the
+    // composition thread, and every app still came back a letter tile
+    // for a step nobody could pin (iconFor null vs toBitmap throwing
+    // vs staleness). The load result is surfaced here — counts + first
+    // failure in Diagnostics and the event log — so the next failure
+    // is diagnosable on device without logcat. No "icons will load"
+    // claim is made anywhere: the counts say what loaded.
+    var iconBitmaps by remember { mutableStateOf<Map<String, Bitmap?>>(emptyMap()) }
+    var iconStats by remember { mutableStateOf("Icons: loading…") }
+    LaunchedEffect(apps, densityDpi) {
+        val result = withContext(Dispatchers.IO) { appModel.loadIcons(apps, densityDpi) }
+        iconBitmaps = result.bitmaps
+        iconStats = "Icons: ${result.summary}"
+        onLog("ICONS ${result.summary}")
     }
 
     // Unplaced home items (cell == -1: S1 DB rows / v1 backup restores)
@@ -258,19 +271,93 @@ fun HomeScreen(
     var drawerQuery by remember { mutableStateOf("") }
     var rejectedDrops by remember { mutableStateOf(0) }
 
-    // Phone pill: resolved at runtime via ACTION_DIAL (D7 — fixed chrome,
-    // never a model item, never a prediction). Never a blue fill (D-S30).
-    val phoneApp = remember(apps) {
-        val component = StarterSetPhone.resolve(context)
-        component?.let { byComponent[it] }
+    // --- S4.4 Phone picker: the Phone pill opens the dialer the user
+    //     CHOSE, not a MATCH_DEFAULT_ONLY guess (D7 — fixed chrome,
+    //     never a model item, never a prediction). No stored choice
+    //     yet -> the pill opens a picker sheet; long-press on the pill
+    //     re-opens the picker any time. Zero dialers -> the sheet
+    //     offers a Play Store search, never a bare toast. The choice
+    //     is a flattened "package/class" in DataStore
+    //     (Prefs.KEY_PHONE_APP_COMPONENT).
+    var phonePickerOpen by remember { mutableStateOf(false) }
+    var dialerCandidates by remember { mutableStateOf<List<RosieApp>>(emptyList()) }
+    var savedPhoneComponent by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        savedPhoneComponent = Prefs.phoneAppComponent(context)
+    }
+    LaunchedEffect(apps) {
+        dialerCandidates = withContext(Dispatchers.IO) { appModel.queryDialers() }
+    }
+    // The saved choice, resolved to a live launcher app. The package
+    // fallback covers a dialer whose launcher activity class changed
+    // across an update (the stored component no longer lists, but the
+    // package still has a launcher activity).
+    val phoneApp = remember(apps, savedPhoneComponent, dialerCandidates) {
+        val saved = savedPhoneComponent
+        when {
+            saved == null -> null
+            byComponent[saved] != null -> byComponent[saved]
+            else -> dialerCandidates.firstOrNull { it.component.packageName == saved.substringBefore("/") }
+        }
+    }
+    val savedPhoneLabel = remember(phoneApp, savedPhoneComponent) {
+        phoneApp?.label?.toString()
+            ?: savedPhoneComponent?.substringBefore("/")
+    }
+    fun onPhoneTap() {
+        val chosen = phoneApp
+        if (chosen != null) {
+            onLaunchApp(chosen)
+            onLog("PHONE opened ${chosen.label} (saved choice)")
+        } else {
+            phonePickerOpen = true
+            onLog("PHONE no saved choice — picker opened (${dialerCandidates.size} dialers)")
+        }
+    }
+    fun onPickPhone(app: RosieApp) {
+        val component = app.component.flattenToString()
+        savedPhoneComponent = component
+        scope.launch { Prefs.setPhoneAppComponent(context, component) }
+        phonePickerOpen = false
+        onLaunchApp(app)
+        onLog("PHONE choice saved: ${app.label} $component")
+    }
+    fun onClearPhoneChoice() {
+        savedPhoneComponent = null
+        scope.launch { Prefs.setPhoneAppComponent(context, null) }
+        onLog("PHONE saved choice cleared — next tap opens the picker")
+    }
+    fun onSearchPlayStoreDialer() {
+        val market = android.content.Intent(
+            android.content.Intent.ACTION_VIEW,
+            "market://search?q=dialer&c=apps".toUri(),
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        val web = android.content.Intent(
+            android.content.Intent.ACTION_VIEW,
+            "https://play.google.com/store/search?q=dialer&c=apps".toUri(),
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(market)
+            onLog("PHONE Play Store dialer search opened (market://)")
+        } catch (e: Exception) {
+            try {
+                context.startActivity(web)
+                onLog("PHONE Play Store dialer search opened (web fallback)")
+            } catch (e2: Exception) {
+                onLog("PHONE Play Store search failed — no store app (${e2.javaClass.simpleName})")
+            }
+        }
     }
 
     // --- S4 ring Easter egg: 4 shortcut slots (Phone / Messages /
     //     Camera / Clock), resolved at runtime; a slot that does not
-    //     resolve is shown greyed out and does nothing. ---------------
+    //     resolve is shown greyed out and does nothing. The Phone slot
+    //     shows the saved choice, or the first dialer when no choice
+    //     is stored yet (the pill itself still asks — the ring is a
+    //     display, the pill is the chooser). ---------------------------
     var ringOpen by remember { mutableStateOf(false) }
-    val ringShortcuts = remember(apps) {
-        val phone = StarterSetPhone.resolve(context)?.let { byComponent[it] }
+    val ringShortcuts = remember(apps, phoneApp, dialerCandidates) {
+        val phone = phoneApp ?: dialerCandidates.firstOrNull()
         val messages = resolveMessagesComponent(context)?.let { byComponent[it] }
         val camera = resolveCameraComponent(context)?.let { byComponent[it] }
         val clock = resolveClockComponent(context)?.let { byComponent[it] }
@@ -360,11 +447,21 @@ fun HomeScreen(
 
     // Glass styles (S0 P7 mapping). Null when tier == OPAQUE — the caller
     // must use the Tier-3 fallback fill instead (and say so).
+    // S4.4: the dock + Pocket glass is RECTANGULAR (dockGlassStyle ->
+    // RoundedCornerShape(0.dp)) — the S4.3 RoundedCornerShape(50) is
+    // what rounded the dock's bottom corners on device (Haze draws
+    // only inside the shape it is given; the clip cannot add the
+    // square corners back). The clip (RosieArcShape) defines the whole
+    // visible outline now.
     val dockStyle = remember(dark, tier) {
-        rosieGlassStyle(dark, tier, RoundedCornerShape(50))
+        dockGlassStyle(dark, tier)
     }
-    // (S4.2: no pillStyle any more — the Phone pill has no separate
-    // capsule; it is white handset + white "Phone" on the dock glass.)
+    // S4.4: the Phone pill is a subtle frost pill again (mock
+    // .dock .centre / D-S30) — same dock material, slightly more blur,
+    // thin white border — NOT the S4.1 blue capsule and NOT nothing.
+    val pillStyle = remember(dark, tier) {
+        rosiePhonePillStyle(dark, tier)
+    }
     val drawerStyle = remember(dark, tier) { rosieDrawerStyle(dark, tier) }
     // S4 clock tile: same glass family, 24dp tile radius (S0 P7).
     val clockStyle = remember(dark, tier) {
@@ -424,8 +521,12 @@ fun HomeScreen(
             DragEngine.Target("cell:3:12", DragEngine.TargetKind.WORKSPACE_CELL, Rect(0f, 0f, 100f, 100f)),
             DragEngine.Target("dock", DragEngine.TargetKind.DOCK, Rect(0f, 0f, 100f, 100f)),
         )
-        val winner = DragEngine.resolve(probe, Offset(50f, 50f))
+        val winner = DragEngine.resolve(probe, Offset(50f, 50f), pocketOpen = true)
         onLog("DRAG-SELFTEST overlap pocket-vs-cell-vs-dock winner=${winner?.id} (expect pocket)")
+        // S4.4: same point, Pocket closed — the stale pocket rect must
+        // not steal the drop; the cell wins.
+        val winnerClosed = DragEngine.resolve(probe, Offset(50f, 50f), pocketOpen = false)
+        onLog("DRAG-SELFTEST pocket-closed winner=${winnerClosed?.id} (expect cell:3:12)")
     }
 
     // --- wrap tracking ----------------------------------------------------
@@ -492,6 +593,18 @@ fun HomeScreen(
     }
 
     // --- drag handling (root-level: survives drawer dismissal) ------------
+    // S4.4 (drag hijack, S4.3 diagnosis 1a): a drag NEVER changes the
+    // layout at drag start. The drawer stays OPEN and the Pocket stays
+    // exactly as it was — no dismiss, no auto-open, no workspace
+    // shrink, no pills appearing — so the geometry under the finger
+    // cannot move mid-drag. The drawer dismisses only once the drag
+    // has actually LEFT it (moved 24dp from the start point — see the
+    // onDrag handler below), revealing the frozen workspace; the
+    // Pocket opens only from its dock button, or when the dragged chip
+    // hovers the Pocket/dock area (i.e. the drop resolves there).
+    // dragStartOffset is the anchor for that 24dp "left the drawer" test.
+    var dragStartOffset by remember { mutableStateOf(Offset.Zero) }
+    val dragDismissThresholdPx = with(density) { 24.dp.toPx() }
     fun startDrag(offset: Offset) {
         val drawerHit = if (drawerOpen) {
             registry.entries.firstOrNull { it.key.startsWith("drawer:") && it.value.contains(offset) }
@@ -511,10 +624,11 @@ fun HomeScreen(
                 dragApp = app
                 dragSource = "drawer"
                 dragOffset = offset
-                // Drawer dismisses MID-DRAG; the Pocket opens on the homescreen.
-                drawerOpen = false
-                pocketOpen = true
-                onLog("DRAG start app=${app.label} source=drawer — drawer dismissed mid-drag, pocket OPEN")
+                dragStartOffset = offset
+                // S4.4: drawer stays OPEN at drag start, Pocket stays
+                // exactly as it was. No hijack: the drop is the user's
+                // to aim once the drag leaves the drawer (24dp).
+                onLog("DRAG start app=${app.label} source=drawer — drawer stays OPEN, pocket unchanged (pocketOpen=$pocketOpen)")
             }
             pocketHit != null -> {
                 val app = byComponent[pocketHit.key.removePrefix("pocketitem:")] ?: return
@@ -522,7 +636,7 @@ fun HomeScreen(
                 dragApp = app
                 dragSource = "pocket"
                 dragOffset = offset
-                pocketOpen = true
+                dragStartOffset = offset
                 onLog("DRAG start app=${app.label} source=pocket — pocket stays OPEN")
             }
             cellHit != null -> {
@@ -540,8 +654,10 @@ fun HomeScreen(
                 dragOriginPane = pane
                 dragOriginCell = cell
                 dragOffset = offset
-                pocketOpen = true
-                onLog("DRAG start app=${app.label} source=workspace pane=$pane cell=$cell — pocket OPEN")
+                dragStartOffset = offset
+                // S4.4: the Pocket is NOT opened here any more — opening
+                // it would shrink the workspace under the finger.
+                onLog("DRAG start app=${app.label} source=workspace pane=$pane cell=$cell — pocket unchanged (pocketOpen=$pocketOpen)")
             }
             else -> {
                 onLog("DRAG start on empty space — no drag")
@@ -564,9 +680,10 @@ fun HomeScreen(
                 null
             }
         }
-        val winner = DragEngine.resolve(targets, point)
-        // Pocket stays OPEN during the whole drag by construction: no drag
-        // callback ever sets pocketOpen=false. Log the fact at the drop.
+        val winner = DragEngine.resolve(targets, point, pocketOpen)
+        // S4.4: the Pocket's state is FROZEN during a drag — no drag
+        // callback ever sets pocketOpen — so the geometry at drop time
+        // is the geometry at drag-start time. Log the fact at the drop.
         onLog(
             "DROP app=${app.label} source=$dragSource point=${point.x.roundToInt()},${point.y.roundToInt()} " +
                 "winner=${winner?.id ?: "none"} pocketOpen=$pocketOpen",
@@ -688,9 +805,9 @@ fun HomeScreen(
         Modifier
             .fillMaxSize()
             // Stable key on purpose: `dragging` and `drawerOpen` both
-            // change MID-DRAG (drag start opens the pocket / dismisses the
-            // drawer). Keying on them would restart — and cancel — the
-            // in-progress gesture.
+            // change MID-DRAG (S4.4: the drawer dismisses once the drag
+            // has moved 24dp). Keying on them would restart — and
+            // cancel — the in-progress gesture.
             .pointerInput(Unit) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { offset -> startDrag(offset) },
@@ -700,7 +817,25 @@ fun HomeScreen(
                         dragApp = null
                         onLog("DRAG cancelled — bounce-back")
                     },
-                    onDrag = { _, dragAmount -> dragOffset += dragAmount },
+                    onDrag = { _, dragAmount ->
+                        dragOffset += dragAmount
+                        // S4.4: a drawer drag leaves the drawer only
+                        // once it has MOVED — 24dp from the start
+                        // point. Dismissing here (not at drag start)
+                        // reveals the frozen workspace under the
+                        // finger; the Pocket stays exactly as it was.
+                        if (dragging && dragSource == "drawer" && drawerOpen) {
+                            val moved = (dragOffset - dragStartOffset).getDistance()
+                            if (moved > dragDismissThresholdPx) {
+                                drawerOpen = false
+                                onLog(
+                                    "DRAWER dismissed mid-drag (drag left the drawer, " +
+                                        "moved ${moved.roundToInt()}px) — pocket stays " +
+                                        "closed, workspace frozen",
+                                )
+                            }
+                        }
+                    },
                 )
             },
     ) {
@@ -851,35 +986,6 @@ fun HomeScreen(
                 }
             }
 
-            // --- Edit / Remove pills while dragging ------------------------
-            if (dragging) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                ) {
-                    Box(
-                        Modifier
-                            .background(Color(0xFF16324A), RoundedCornerShape(50))
-                            .padding(horizontal = 20.dp, vertical = 10.dp)
-                            .onGloballyPositioned { coords ->
-                                register("editpill", DragEngine.TargetKind.DOCK, coords.boundsInRoot())
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) { Text("Edit", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-                    Box(
-                        Modifier
-                            .background(Color(0xFFB3261E), RoundedCornerShape(50))
-                            .padding(horizontal = 20.dp, vertical = 10.dp)
-                            .onGloballyPositioned { coords ->
-                                register("removepill", DragEngine.TargetKind.DOCK, coords.boundsInRoot())
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) { Text("Remove", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-                }
-            }
-
             // --- Pocket: sibling ABOVE the dock; workspace shrinks while open.
             if (pocketOpen) {
                 PocketStrip(
@@ -902,10 +1008,10 @@ fun HomeScreen(
             //     element stacked above the dock any more, so the
             //     indicator-to-dock gap is 0px by construction.
             RosieDock(
-                phoneApp = phoneApp,
                 hazeState = hazeState,
                 dark = dark,
                 dockStyle = dockStyle,
+                pillStyle = pillStyle,
                 dimScrim = dimScrim,
                 showIndicator = !pocketOpen,
                 paneIndex = DragEngine.paneIndex(pagerState.currentPage),
@@ -917,15 +1023,60 @@ fun HomeScreen(
                     pocketOpen = !pocketOpen
                     onLog("POCKET open=$pocketOpen (dock button)")
                 },
-                onLaunchPhone = {
-                    phoneApp?.let(onLaunchApp)
-                        ?: Toast.makeText(context, "No phone app found", Toast.LENGTH_SHORT).show()
+                onLaunchPhone = { onPhoneTap() },
+                onPhoneLongPress = {
+                    phonePickerOpen = true
+                    onLog("PHONE picker opened (long-press on the Phone pill)")
                 },
                 onRegister = { id, kind, rect -> register(id, kind, rect) },
             )
         }
 
-        // --- drawer overlay (dismisses mid-drag) ---------------------------
+        // --- Edit / Remove pills while dragging: an OVERLAY, not a
+        //     Column child (S4.4). In S4.3 they lived in the Column
+        //     flow, so they appeared mid-drag and took their height
+        //     straight off the workspace — the grid shrank under the
+        //     finger and the drop point moved. Floating above the dock
+        //     they take no layout space, so the workspace geometry is
+        //     frozen for the whole drag — and they stay registered drop
+        //     targets (a cell under a pill still wins: cell priority 1
+        //     beats pill priority 2). Drawn after the Column but before
+        //     the drawer overlay, so they stay hidden while the drawer
+        //     is still open and appear the moment it dismisses.
+        if (dragging) {
+            val dockSagittaDp = arcSagittaDp(
+                LocalConfiguration.current.screenWidthDp.dp,
+                RosieTokens.ARC_RADIUS_DP,
+            )
+            Row(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = RosieTokens.DOCK_HEIGHT_DP + dockSagittaDp + 8.dp)
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            ) {
+                Box(
+                    Modifier
+                        .background(Color(0xFF16324A), RoundedCornerShape(50))
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                        .onGloballyPositioned { coords ->
+                            register("editpill", DragEngine.TargetKind.DOCK, coords.boundsInRoot())
+                        },
+                    contentAlignment = Alignment.Center,
+                ) { Text("Edit", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+                Box(
+                    Modifier
+                        .background(Color(0xFFB3261E), RoundedCornerShape(50))
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                        .onGloballyPositioned { coords ->
+                            register("removepill", DragEngine.TargetKind.DOCK, coords.boundsInRoot())
+                        },
+                    contentAlignment = Alignment.Center,
+                ) { Text("Remove", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+            }
+        }
+
+        // --- drawer overlay (dismisses once a drag has left it) -----------
         if (drawerOpen) {
             DrawerOverlay(
                 apps = filteredApps,
@@ -984,6 +1135,12 @@ fun HomeScreen(
                 hasCrash = hasCrash,
                 seedRan = seedRan,
                 appCount = apps.size,
+                iconStats = iconStats,
+                savedPhoneLabel = savedPhoneLabel,
+                onOpenPhonePicker = {
+                    phonePickerOpen = true
+                    onLog("PHONE picker opened (diagnostics)")
+                },
                 onCheckSlots = { checkSlots() },
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
@@ -1008,6 +1165,27 @@ fun HomeScreen(
                 },
                 onDismiss = { ringOpen = false },
                 onLog = onLog,
+            )
+        }
+
+        // --- S4.4 Phone picker sheet (in-window overlay, like the
+        //     drawer — no drag handoff to break, so no Dialog needed).
+        if (phonePickerOpen) {
+            PhonePickerSheet(
+                candidates = dialerCandidates,
+                iconBitmaps = iconBitmaps,
+                savedComponent = savedPhoneComponent,
+                savedPhoneLabel = savedPhoneLabel,
+                dark = dark,
+                drawerStyle = drawerStyle,
+                hazeState = hazeState,
+                onPick = { app -> onPickPhone(app) },
+                onClearSaved = { onClearPhoneChoice() },
+                onSearchPlayStore = { onSearchPlayStoreDialer() },
+                onClose = {
+                    phonePickerOpen = false
+                    onLog("PHONE picker closed without choosing")
+                },
             )
         }
 
@@ -1124,6 +1302,139 @@ private fun RenameDialog(
 }
 
 /**
+ * S4.4 Phone picker sheet: lists the dialer-capable apps (system icons
+ * + labels) so Robert chooses which app the Phone pill opens. Tapping
+ * one launches it AND stores the choice (DataStore). Long-pressing the
+ * Phone pill — or the Diagnostics button — re-opens this sheet any
+ * time. Zero dialers: the sheet says so and offers a Play Store search
+ * for a dialer — never a bare toast.
+ */
+@OptIn(ExperimentalHazeApi::class)
+@Composable
+private fun PhonePickerSheet(
+    candidates: List<RosieApp>,
+    iconBitmaps: Map<String, Bitmap?>,
+    savedComponent: String?,
+    savedPhoneLabel: String?,
+    dark: Boolean,
+    drawerStyle: GlassStyle?,
+    hazeState: HazeState,
+    onPick: (RosieApp) -> Unit,
+    onClearSaved: () -> Unit,
+    onSearchPlayStore: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
+    val hintColor = if (dark) Color(0xFFB9C4CE) else Color(0xFF44505A)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable { onClose() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .then(
+                    if (drawerStyle != null) {
+                        Modifier.hazeGlass(input = HazeInput.Backdrop(hazeState), style = drawerStyle)
+                    } else {
+                        Modifier.background(
+                            if (dark) RosieTokens.FALLBACK_FILL_DARK else RosieTokens.FALLBACK_FILL,
+                        )
+                    },
+                )
+                .clickable(
+                    // Consume taps inside the sheet (no ripple, no
+                    // action) so they do not fall through to the
+                    // scrim's dismiss handler below.
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { }
+                .padding(20.dp),
+        ) {
+            Column {
+                Text("Choose phone app", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = labelColor)
+                Text(
+                    "The Phone button opens the app you choose. Long-press Phone anytime to change it.",
+                    fontSize = 12.sp,
+                    color = hintColor,
+                )
+                if (savedComponent != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Saved: ${savedPhoneLabel ?: savedComponent.substringBefore("/")}",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = labelColor,
+                        )
+                        TextButton(onClick = onClearSaved) { Text("Clear") }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                if (candidates.isEmpty()) {
+                    Text(
+                        "No dialer app is installed on this phone.",
+                        fontSize = 14.sp,
+                        color = labelColor,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = onSearchPlayStore) { Text("Search Play Store for a dialer") }
+                } else {
+                    for (app in candidates) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onPick(app) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val bitmap = iconBitmaps[app.component.flattenToString()]
+                            if (bitmap != null) {
+                                Image(
+                                    bitmap = bitmap.asImageBitmap(),
+                                    contentDescription = app.label.toString(),
+                                    modifier = Modifier.size(40.dp),
+                                )
+                            } else {
+                                Box(
+                                    Modifier
+                                        .size(40.dp)
+                                        .background(RosieTokens.ACCENT, RoundedCornerShape(10.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(app.label.take(1).toString(), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(app.label.toString(), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = labelColor)
+                                Text(app.component.packageName, fontSize = 11.sp, color = hintColor)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TextButton(onClick = onClose) { Text("Close") }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Hidden diagnostics screen — for Robert's eye, NOT a settings screen.
  * Shows the current tier, blur radius, tint, Haze flag and every tier
  * signal, the wallpaper switcher, and a force-Tier-3 switch so the
@@ -1156,6 +1467,9 @@ private fun MaterialDiagnostics(
     hasCrash: Boolean,
     seedRan: Boolean,
     appCount: Int,
+    iconStats: String,
+    savedPhoneLabel: String?,
+    onOpenPhonePicker: () -> Unit,
     onCheckSlots: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -1245,10 +1559,24 @@ private fun MaterialDiagnostics(
             )
             Spacer(Modifier.height(12.dp))
             // --- Launcher state (moved here from the drawer footer, S4.2) ---
-            Text("Rosie — 0.1.0-s4.2", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
+            Text("Rosie — 0.1.0-s4.4", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
             Text("Home role held: ${homeRoleHeld?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
             Text("Preferred Home: ${preferredHome?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
             Text("Apps listed: $appCount (profiles: $profilesSeen, private-space hidden: $privateAppsHidden)", fontSize = 13.sp, color = labelColor)
+            // S4.4: icon-load counts + first failure, on device — the
+            // step that pins a letter-tile drawer without logcat.
+            Text(iconStats, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = labelColor)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Phone app: ${savedPhoneLabel ?: "none chosen yet"}",
+                    fontSize = 13.sp,
+                    color = labelColor,
+                )
+                OutlinedButton(onClick = onOpenPhonePicker) { Text("Change phone app") }
+            }
             Text("Starter set seeded this run: $seedRan", fontSize = 13.sp, color = labelColor)
             Text(statusLine, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = labelColor)
             Spacer(Modifier.height(8.dp))
@@ -1517,8 +1845,15 @@ private fun PocketStrip(
  * (D-S7 — the gesture bar sits on the dock, not in grass below it).
  * Three fixed chrome slots, each exactly one third of the width —
  * non-overlapping by construction. All Apps left, Phone pill centre
- * (white handset + white "Phone" on the dock glass, no separate
- * capsule — D-S30 / S4.2), Pocket right.
+ * (subtle frost pill in dock material, slightly more blur, thin white
+ * border, white handset + white "Phone" — mock .dock .centre / D-S30,
+ * S4.4), Pocket right.
+ *
+ * S4.4 labels: ONE treatment for all three slots — white text. The
+ * Phone label reads on its frost pill; Apps/Pocket sit on a subtle
+ * dark scrim pill so white stays legible on pale glass in light mode
+ * (in S4.3 Apps/Pocket were dark navy and Phone white and washed out
+ * — inconsistent). No new colour is invented: white + black scrim.
  *
  * Arc LINE page indicator (D-S29): drawn ON the dock's top edge by the
  * Canvas below — same circle as the clip (arcTopPath), so the gap is
@@ -1530,20 +1865,21 @@ private fun PocketStrip(
 @OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun RosieDock(
-    phoneApp: RosieApp?,
     hazeState: HazeState,
     dark: Boolean,
     dockStyle: GlassStyle?,
+    pillStyle: GlassStyle?,
     dimScrim: Boolean,
     showIndicator: Boolean,
     paneIndex: Int,
     onOpenDrawer: () -> Unit,
     onTogglePocket: () -> Unit,
     onLaunchPhone: () -> Unit,
+    onPhoneLongPress: () -> Unit,
     onRegister: (String, DragEngine.TargetKind, Rect) -> Unit,
 ) {
     val density = LocalDensity.current
-    val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
+    val moveThresholdPx = with(density) { 24.dp.toPx() }
     // Dock chord = full screen width; the sagitta (and therefore the
     // dock height) is derived from the 880dp radius and that chord.
     val sagittaDp = arcSagittaDp(LocalConfiguration.current.screenWidthDp.dp, RosieTokens.ARC_RADIUS_DP)
@@ -1605,7 +1941,9 @@ private fun RosieDock(
         // Slots sit at the bottom of the band (below the arch rise).
         Layout(
             content = {
-                // All Apps — left (fixed chrome).
+                // All Apps — left (fixed chrome). S4.4: white label on
+                // a subtle dark scrim pill — the same white treatment
+                // as the other two slots, kept legible on pale glass.
                 Box(
                     Modifier
                         .onGloballyPositioned { coords ->
@@ -1614,19 +1952,48 @@ private fun RosieDock(
                         .clickable(onClick = onOpenDrawer),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Apps", color = labelColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Apps",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.28f), RoundedCornerShape(50))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
                 }
-                // Phone pill — centre (fixed chrome). S4.2: white
-                // handset + white "Phone" drawn directly on the dock
-                // glass (Hybrid Lab mock) — NO separate lighter
-                // capsule, NO blue text. The dock material IS the pill.
+                // Phone pill — centre (fixed chrome). S4.4: the subtle
+                // frost pill is back (mock .dock .centre / D-S30) —
+                // same dock material, slightly more blur (pillStyle),
+                // thin white border, white handset + white "Phone".
+                // NOT the S4.1 blue capsule and NOT nothing. Tap opens
+                // the chosen dialer (or the picker); 650 ms hold
+                // re-opens the picker (pressHold — the same hold
+                // detector the flip clock's ring uses).
                 Box(
                     Modifier
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                         .onGloballyPositioned { coords ->
                             onRegister("slot:phone", DragEngine.TargetKind.DOCK, coords.boundsInRoot())
                         }
-                        .clickable(onClick = onLaunchPhone),
+                        .clip(RoundedCornerShape(50))
+                        .then(
+                            if (pillStyle != null) {
+                                Modifier.hazeGlass(input = HazeInput.Backdrop(hazeState), style = pillStyle)
+                            } else {
+                                Modifier.background(
+                                    if (dark) RosieTokens.FALLBACK_FILL_DARK else RosieTokens.FALLBACK_FILL,
+                                )
+                            },
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(50))
+                        .pressHold(
+                            holdMs = RosieTokens.RING_HOLD_MS,
+                            moveThresholdPx = moveThresholdPx,
+                            onTap = onLaunchPhone,
+                            onLongPress = onPhoneLongPress,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1645,7 +2012,8 @@ private fun RosieDock(
                         )
                     }
                 }
-                // Pocket — right (fixed chrome).
+                // Pocket — right (fixed chrome). S4.4: same white +
+                // dark scrim pill treatment as Apps.
                 Box(
                     Modifier
                         .onGloballyPositioned { coords ->
@@ -1654,7 +2022,15 @@ private fun RosieDock(
                         .clickable(onClick = onTogglePocket),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Pocket", color = labelColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Pocket",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.28f), RoundedCornerShape(50))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
                 }
             },
             modifier = Modifier
@@ -1753,7 +2129,7 @@ private fun DrawerOverlay(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "Long-press an app and drag — the drawer dismisses mid-drag and the Pocket opens.",
+                "Long-press an app and drag it onto a homescreen cell — the drawer stays open until the drag leaves it, the Pocket never opens on its own, and the workspace never moves while you drag.",
                 fontSize = 12.sp,
                 color = hintColor,
             )
@@ -1834,32 +2210,6 @@ private fun DrawerOverlay(
             }
         }
     }
-}
-
-/** Resolve the device's phone app component at runtime (ACTION_DIAL) — D7. */
-private object StarterSetPhone {
-    fun resolve(context: android.content.Context): String? {
-        return try {
-            val intent = android.content.Intent(android.content.Intent.ACTION_DIAL)
-            val info = context.packageManager.resolveActivity(
-                intent,
-                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY,
-            )?.activityInfo ?: return null
-            "${info.packageName}/${info.name}"
-        } catch (e: Exception) {
-            null
-        }
-    }
-}
-
-private fun Drawable.toBitmap(): Bitmap {
-    val width = intrinsicWidth.takeIf { it > 0 } ?: 96
-    val height = intrinsicHeight.takeIf { it > 0 } ?: 96
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    setBounds(0, 0, width, height)
-    draw(canvas)
-    return bitmap
 }
 
 private fun Rect.toRectString(): String =
