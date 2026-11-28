@@ -1,6 +1,8 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    // NOTE: no `org.jetbrains.kotlin.android` — AGP 9.x has built-in
+    // Kotlin and applying it is a build error. The Compose compiler
+    // plugin below is still required (it is not the Android plugin).
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
