@@ -219,8 +219,15 @@ class S46WiredTest {
         // can consume the move first (CI 46198703106: pending logged,
         // then "DRAG cancelled").
         composeRule.runOnIdle {}
+        // Horizontal move: the drawer list scrolls VERTICALLY, so a
+        // downward move can be consumed by the list's armed scroll
+        // detector before the row's drag loop sees it (the vertical
+        // case is the scroll guard's job — device-proven only, see the
+        // build log). A horizontal move isolates the row-local
+        // long-press -> drag handoff itself, which is what this test
+        // pins: movedDp is direction-agnostic (getDistance()).
         composeRule.onNodeWithText("Other App").performTouchInput {
-            moveBy(Offset(0f, 120f))
+            moveBy(Offset(120f, 0f))
             up()
         }
         composeRule.waitForIdle()
@@ -234,9 +241,14 @@ class S46WiredTest {
     fun workspaceCellLongPressDragStartsDrag() {
         val other = otherApp()
         render(listOf(dialer(), other))
+        // Cell 0, not 12: in the 320x470 Robolectric screen the
+        // grid is squeezed and the bottom row (cell 12) measures
+        // zero height (CI 46199392255 diagnostic:
+        // DpRect(56, 379, 128, 379)) — the down would land on the
+        // dock boundary, not the cell. Cell 0 has a real rect there.
         repository.moveToWorkspace(
             other.component.flattenToString(), 0L, "Other App",
-            RosieTokens.HOME_PANE, 12,
+            RosieTokens.HOME_PANE, 0,
         )
         composeRule.waitUntil(5000) {
             composeRule.onAllNodesWithText("Other App").fetchSemanticsNodes().isNotEmpty()
@@ -249,7 +261,7 @@ class S46WiredTest {
         composeRule.mainClock.advanceTimeBy(600)
         composeRule.runOnIdle {}
         composeRule.onNodeWithText("Other App").performTouchInput {
-            moveBy(Offset(0f, 120f))
+            moveBy(Offset(120f, 0f))
             up()
         }
         composeRule.waitForIdle()
