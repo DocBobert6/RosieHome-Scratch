@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- One theme for every mode. windowShowWallpaper + translucent window
+         lets modes B/C/D see the real system wallpaper. In mode A/T1 the
+         app draws an opaque full-screen image, so the system wallpaper is
+         hidden behind it even though the window is translucent. No theme
+         switch / activity recreate is needed to change modes. -->
+    <style name="Theme.BlurExp" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowShowWallpaper">true</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

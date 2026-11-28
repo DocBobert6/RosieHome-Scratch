@@ -1,0 +1,57 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "com.rosie.home.blurexp"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "com.rosie.home.blurexp"
+        minSdk = 31
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1.0-exp1"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.compose.ui:ui:1.12.1")
+    implementation("androidx.compose.ui:ui-graphics:1.12.1")
+    implementation("androidx.compose.foundation:foundation:1.12.1")
+    // Haze's own repo pairs Compose 1.12.1 with Material3 1.9.0; the
+    // experiment uses Material3 only for Text.
+    implementation("androidx.compose.material3:material3:1.9.0")
+    // Haze 2.1.0 — pinned by the experiment plan (haze, haze-blur, haze-glass).
+    // Haze's Android target builds on androidx Compose 1.12.1 (verified from
+    // the published Gradle module metadata on 2026-11-28), so plain
+    // androidx Compose artifacts above are the correct pairing.
+    implementation("dev.chrisbanes.haze:haze:2.1.0")
+    implementation("dev.chrisbanes.haze:haze-blur:2.1.0")
+    implementation("dev.chrisbanes.haze:haze-glass:2.1.0")
+}
