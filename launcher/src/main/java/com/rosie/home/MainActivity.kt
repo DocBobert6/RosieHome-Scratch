@@ -27,6 +27,7 @@ import com.rosie.home.data.SeedLog
 import com.rosie.home.model.AppModel
 import com.rosie.home.model.RosieApp
 import com.rosie.home.ui.HomeScreen
+import com.rosie.home.ui.RosieTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,6 +50,7 @@ class MainActivity : ComponentActivity() {
     private var preferredHome by mutableStateOf<Boolean?>(null)
     private var onboardingDone by mutableStateOf(false)
     private var seedRan by mutableStateOf(false)
+    private var wallpaperChoice by mutableStateOf(RosieTokens.WALLPAPER_W2)
     private var statusLine by mutableStateOf("Starting…")
     private val eventLog = mutableStateListOf<String>()
 
@@ -157,6 +159,7 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             onboardingDone = Prefs.onboardingDone(this@MainActivity)
+            wallpaperChoice = Prefs.wallpaperChoice(this@MainActivity)
             val asked = Prefs.homeRoleAsked(this@MainActivity)
             // First run: ask for the Home role up front (S1 gate item —
             // the 2.3 prompt was device-unproven; this is the same flow,
@@ -184,6 +187,12 @@ class MainActivity : ComponentActivity() {
                 privateAppsHidden = appModel.privateAppsHidden,
                 profilesSeen = appModel.profilesSeen,
                 hasCrash = CrashExport.hasCrash(this),
+                wallpaperChoice = wallpaperChoice,
+                onWallpaperChange = { choice ->
+                    wallpaperChoice = choice
+                    lifecycleScope.launch { Prefs.setWallpaperChoice(this@MainActivity, choice) }
+                    logEvent("WALLPAPER choice=$choice (0=W1 calibration, 1=W2 photo, 2=W3 pearl)")
+                },
                 repository = repository,
                 appModel = appModel,
                 onRequestHomeRole = { requestHomeRole() },

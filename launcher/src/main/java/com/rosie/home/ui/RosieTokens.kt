@@ -4,7 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /**
- * S2 Rosie tokens (PROPOSED values from S0_DECISION_RECORD.md P7 —
+ * S3 Rosie tokens (PROPOSED values from S0_DECISION_RECORD.md P7 —
  * nothing here is presented as locked by Robert).
  *
  * Dock bar height = icon + 2×6dp = 68dp (~1.21× icon; 2.2 device-proven
@@ -12,9 +12,12 @@ import androidx.compose.ui.unit.dp
  * top edge and the arc-line page indicator (D-S29). Accent #1b83c4 is
  * for glyphs/highlights only — NEVER the Phone pill fill (D-S30).
  *
- * S2 MATERIAL NOTE (say plainly): the dock and Pocket wear a PLAIN
- * near-opaque fallback fill (Tier 3) in S2. Real Haze material is S3.
- * The fallback below is NOT presented as the Rosie material.
+ * S3 MATERIAL (real Haze glass — see ui/RosieMaterial.kt for the
+ * token -> GlassStyle mapping, tiers and signals): the dock, Pocket,
+ * drawer sheet and Phone pill wear GlassStyle.clear over the
+ * launcher-drawn wallpaper. FALLBACK_FILL below is the Tier-3
+ * near-opaque fill — a DEGRADATION fallback only (blur off /
+ * transparency reduced), never presented as the material.
  */
 object RosieTokens {
     val ICON_DP = 56.dp
@@ -25,15 +28,29 @@ object RosieTokens {
     val ACCENT = Color(0xFF1B83C4)
     val PEARL = Color(0xFFF4F7FA)
 
+    /** Dark Rosie (Flint, D-S9): dead neutral rgb(22,22,22). Blacks allowed in dark only. */
+    val FLINT = Color(0xFF161616)
+
+    /** Wallpaper choices: 0 = W1 calibration, 1 = W2 photo (default), 2 = W3 pearl gradient. */
+    const val WALLPAPER_W1 = 0
+    const val WALLPAPER_W2 = 1
+    const val WALLPAPER_W3 = 2
+
     /**
-     * Tier 3 fallback fill (S2 only): near-opaque pearl. The dock and
-     * Pocket are readable over anything, but there is NO blur, NO rim
-     * refraction and NO specular here — that is S3's work.
+     * Tier 3 fallback fill: near-opaque pearl. Used ONLY when the
+     * material tier resolves to OPAQUE (blur off / transparency
+     * reduced) — a degradation, NOT the Rosie material.
      */
     val FALLBACK_FILL = Color(0xFFF4F7FA).copy(alpha = 0.97f)
 
-    /** Phone pill fill: dock material, slightly deeper pearl — never blue (D-S30). */
+    /** Tier 3 fallback fill, dark: near-opaque Flint. */
+    val FALLBACK_FILL_DARK = Color(0xFF161616).copy(alpha = 0.97f)
+
+    /** Phone pill fill (Tier-3 fallback only): dock material, slightly deeper pearl — never blue (D-S30). */
     val PHONE_PILL_FILL = Color(0xFFE3EBF2).copy(alpha = 0.98f)
+
+    /** Phone pill fill (Tier-3 fallback only), dark. */
+    val PHONE_PILL_FILL_DARK = Color(0xFF232323).copy(alpha = 0.98f)
 
     val SLOT_LABEL = Color(0xFF16324A)
     val PAGE_BEHIND = Color(0xFF0A0A0B)

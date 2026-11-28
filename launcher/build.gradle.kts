@@ -1,12 +1,14 @@
-// Rosie Home S1 — LAUNCHER CORE (production code, not a spike).
+// Rosie Home S3 — LAUNCHER CORE + ROSIE MATERIAL (production code).
 // Stack pinned by S0 (S0_DECISION_RECORD.md): AGP 9.5.0, Gradle 9.6.0,
-// Kotlin 2.4.21 (AGP built-in — NEVER apply org.jetbrains.kotlin.android;
+// Kotlin 2.4.21 (AGP built-in — NEVER apply `org.jetbrains.kotlin.android`;
 // CI run 46158809877 failed on exactly that), Compose 1.12.1, androidx
 // material3 1.5.0, minSdk 31, targetSdk 37, compileSdk 37.
 // Room 2.8.5 + KSP 2.3.13 (kapt is incompatible with AGP 9 built-in
 // Kotlin); DataStore Preferences 1.1.7. No Hilt — manual DI (one
-// repository, built in MainActivity). No Haze in S1: the S1 shell is a
-// plain functional homescreen; material is S3.
+// repository, built in MainActivity). Haze 2.1.0 (haze / haze-blur /
+// haze-glass) is the ONLY blur implementation — the real Rosie material
+// (S3) over the launcher-drawn wallpaper. The system wallpaper is NEVER
+// read for blur (S0 fallback).
 plugins {
     id("com.android.application")
     // NOTE: no `org.jetbrains.kotlin.android` — AGP 9.x has built-in
@@ -24,8 +26,8 @@ android {
         applicationId = "com.rosie.home"
         minSdk = 31
         targetSdk = 37
-        versionCode = 2
-        versionName = "0.1.0-s2"
+        versionCode = 3
+        versionName = "0.1.0-s3"
     }
 
     buildTypes {
@@ -64,4 +66,12 @@ dependencies {
     implementation("androidx.room:room-ktx:2.8.5")
     ksp("androidx.room:room-compiler:2.8.5")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
+
+    // Haze 2.1.0 — the ONLY blur implementation (S3). GlassStyle.clear
+    // over the launcher-drawn wallpaper; see ui/RosieMaterial.kt for the
+    // token -> GlassStyle mapping (S0 P7). No RenderEffect/AGSL second
+    // implementation anywhere.
+    implementation("dev.chrisbanes.haze:haze:2.1.0")
+    implementation("dev.chrisbanes.haze:haze-blur:2.1.0")
+    implementation("dev.chrisbanes.haze:haze-glass:2.1.0")
 }

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.rosie.home.ui.RosieTokens
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -23,6 +24,8 @@ object Prefs {
     val KEY_LAYOUT_SEED_SCHEMA_VERSION = intPreferencesKey("layout_seed_schema_version")
     val KEY_HOME_ROLE_ASKED = booleanPreferencesKey("home_role_asked")
     val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+    /** S3 wallpaper choice: 0 = W1 calibration, 1 = W2 photo (default), 2 = W3 pearl gradient. */
+    val KEY_WALLPAPER = intPreferencesKey("wallpaper_choice")
 
     suspend fun seedSchemaVersion(context: Context): Int =
         context.rosieDataStore.data.map { it[KEY_LAYOUT_SEED_SCHEMA_VERSION] ?: 0 }.first()
@@ -43,5 +46,12 @@ object Prefs {
 
     suspend fun markOnboardingDone(context: Context) {
         context.rosieDataStore.edit { it[KEY_ONBOARDING_DONE] = true }
+    }
+
+    suspend fun wallpaperChoice(context: Context): Int =
+        context.rosieDataStore.data.map { it[KEY_WALLPAPER] ?: RosieTokens.WALLPAPER_W2 }.first()
+
+    suspend fun setWallpaperChoice(context: Context, choice: Int) {
+        context.rosieDataStore.edit { it[KEY_WALLPAPER] = choice }
     }
 }

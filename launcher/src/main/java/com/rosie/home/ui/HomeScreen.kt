@@ -1,7 +1,9 @@
 package com.rosie.home.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -10,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +32,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -37,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -52,18 +55,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,10 +77,21 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import com.rosie.home.R
 import com.rosie.home.data.HomeItem
 import com.rosie.home.data.LayoutRepository
 import com.rosie.home.model.AppModel
 import com.rosie.home.model.RosieApp
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.glass.GlassStyle
+import dev.chrisbanes.haze.glass.hazeGlass
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -111,13 +128,22 @@ import kotlin.math.roundToInt
  * - Edit / Remove pills at the bottom while dragging; predictive back
  *   (BackHandler + enableOnBackInvokedCallback in the manifest).
  *
- * MATERIAL NOTE (S2, say plainly): the dock and Pocket wear a PLAIN
- * near-opaque fallback fill (Tier 3) here. Real Haze material is S3;
- * the fallback is NOT presented as the material.
+ * MATERIAL (S3, real Rosie material): one HazeState per screen; the
+ * dock, Pocket, drawer sheet and Phone pill wear GlassStyle.clear over
+ * the LAUNCHER-DRAWN wallpaper (W1 calibration / W2 photo / W3 pearl
+ * gradient), translated with the pager offset (D-S18). Light Rosie +
+ * Dark Rosie (Flint) follow the system Light/Dark setting. Quality
+ * tiers are wired to real signals (see RosieMaterial.kt); when blur is
+ * off or transparency is reduced the Tier-3 near-opaque fallback
+ * engages — and the log says plainly that it is a degradation, not the
+ * material. Dialogs use Window.setBackgroundBlurRadius (80 px) on the
+ * dialog window. A hidden Material diagnostics screen (drawer footer)
+ * shows the current tier, blur radius, tint and Haze flag.
  *
  * S1 flows kept working: Home-role flow, backup/restore, crash export,
  * maroon-rose icon — their controls now live in the drawer footer.
  */
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 fun HomeScreen(
     apps: List<RosieApp>,
@@ -131,6 +157,8 @@ fun HomeScreen(
     privateAppsHidden: Int,
     profilesSeen: Int,
     hasCrash: Boolean,
+    wallpaperChoice: Int,
+    onWallpaperChange: (Int) -> Unit,
     repository: LayoutRepository,
     appModel: AppModel,
     onRequestHomeRole: () -> Unit,
@@ -207,6 +235,81 @@ fun HomeScreen(
     val phoneApp = remember(apps) {
         val component = StarterSetPhone.resolve(context)
         component?.let { byComponent[it] }
+    }
+
+    // --- S3 material: one HazeState per screen --------------------------
+    // Light Rosie / Dark Rosie (Flint) follow the SYSTEM setting (S8's
+    // theme picker is later — for S3 there is no picker).
+    val dark = isSystemInDarkTheme()
+    val hazeState = rememberHazeState()
+    var forceOpaque by remember { mutableStateOf(false) }
+    var signals by remember { mutableStateOf(readMaterialSignals(context)) }
+    // Tier is derived from the live signals + the diagnostics override,
+    // so it is never a stale capture.
+    val tier = resolveTier(signals, forceOpaque)
+    var diagnosticsOpen by remember { mutableStateOf(false) }
+
+    // Re-read the real signals every 5 s (Battery Saver / thermal /
+    // window-blur toggles can change while Rosie runs); log tier changes.
+    LaunchedEffect(Unit) {
+        onLog("MATERIAL signals: ${signals.describe()}")
+        var last = signals
+        while (true) {
+            delay(5000)
+            val fresh = readMaterialSignals(context)
+            if (fresh != last) {
+                last = fresh
+                signals = fresh
+            }
+        }
+    }
+    LaunchedEffect(tier) {
+        onLog("MATERIAL tier=${tier.name} (${tier.label()}) style: ${styleSummary(dark, tier)}")
+        if (tier == MaterialTier.OPAQUE) {
+            onLog("MATERIAL Tier-3 fallback engaged — DEGRADATION, not the material")
+        }
+    }
+
+    // Glass styles (S0 P7 mapping). Null when tier == OPAQUE — the caller
+    // must use the Tier-3 fallback fill instead (and say so).
+    val dockStyle = remember(dark, tier) {
+        rosieGlassStyle(dark, tier, RoundedCornerShape(50))
+    }
+    val pillStyle = remember(dark, tier) { rosiePillStyle(dark, tier) }
+    val drawerStyle = remember(dark, tier) { rosieDrawerStyle(dark, tier) }
+
+    // --- launcher-drawn wallpaper (the only thing Haze ever sees) --------
+    // W2 photo is the default; W1 is the calibration pattern, W3 a pearl
+    // gradient. Only the current wallpaper is held in memory.
+    val wallpaperBitmap = remember(wallpaperChoice) {
+        when (wallpaperChoice) {
+            RosieTokens.WALLPAPER_W1 -> WallpaperArt.generateW1()
+            RosieTokens.WALLPAPER_W3 -> WallpaperArt.generateW3()
+            else -> BitmapFactory.decodeResource(context.resources, R.drawable.w2_photo)
+        }
+    }
+
+    // Wallpaper scrolls with the panes (D-S18): the 2160 px-wide art is
+    // two panes wide, so it translates at half the pager offset. The
+    // shift is clamped to the art's bounds — after ~2 panes of drift the
+    // wallpaper stops moving rather than sliding off-screen (the pager
+    // itself is 7x201 virtual pages, so the raw offset is unbounded).
+    val totalOffsetPages: Float =
+        (pagerState.currentPage - RosieTokens.PAGER_HOME_PAGE) + pagerState.currentPageOffsetFraction
+    val shiftPx = (totalOffsetPages * screenWidthPx * 0.5f)
+        .coerceIn(0f, (WallpaperArt.WIDTH - screenWidthPx).coerceAtLeast(0f))
+    // Dock-zone luminance, re-sampled when the wallpaper or the page
+    // bucket (nearest half-page) changes — never per frame.
+    val pageBucket = (totalOffsetPages * 2f).roundToInt()
+    val dockLuminance = remember(wallpaperBitmap, pageBucket) {
+        dockZoneLuminance(wallpaperBitmap, shiftPx, screenWidthPx, density.density)
+    }
+    val dimScrim = dockLuminance > DIM_LUMINANCE_THRESHOLD
+    LaunchedEffect(wallpaperChoice, pageBucket) {
+        onLog(
+            "WALLPAPER choice=$wallpaperChoice dockLuminance=${"%.2f".format(dockLuminance)} " +
+                "scrim=$dimScrim (threshold $DIM_LUMINANCE_THRESHOLD)",
+        )
     }
 
     // --- target registry: id -> rect in ROOT coords ----------------------
@@ -423,7 +526,7 @@ fun HomeScreen(
                     renameTarget = app
                     renameOrigin = if (dragSource == "pocket") "pocket" else "home"
                     renameText = app.label.toString()
-                    onLog("DROP ${app.label} -> EDIT: rename dialog opened")
+                    onLog("DROP ${app.label} -> EDIT: rename dialog opened (window blur ${DIALOG_BLUR_RADIUS_PX}px, crossBlur=${signals.crossWindowBlurEnabled})")
                 }
             }
             winner?.id == "removepill" -> {
@@ -503,7 +606,28 @@ fun HomeScreen(
                 )
             },
     ) {
-        Column(Modifier.fillMaxSize().background(RosieTokens.PEARL)) {
+        // --- launcher-drawn wallpaper: the Haze source, translated with
+        //     the pager offset (D-S18). The system wallpaper is NEVER
+        //     read for blur — this art is the only thing Haze ever sees.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .hazeSource(hazeState),
+        ) {
+            Image(
+                bitmap = wallpaperBitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.None,
+                modifier = Modifier
+                    .size(
+                        with(density) { WallpaperArt.WIDTH.toDp() },
+                        with(density) { WallpaperArt.HEIGHT.toDp() },
+                    )
+                    .offset { IntOffset(-shiftPx.roundToInt(), 0) },
+            )
+        }
+
+        Column(Modifier.fillMaxSize()) {
             // --- onboarding (first run) ----------------------------------
             if (!onboardingDone) {
                 Box(
@@ -565,12 +689,15 @@ fun HomeScreen(
                             .graphicsLayer {
                                 // 3D tilt: one tilt per pane (plan §3 S2).
                                 // cameraDistance + TransformOrigin named explicitly.
-                                rotationY = pageOffset * -18f
+                                // Reduce Motion (animation scale 0) flattens the
+                                // pager — the tilt is motion, the glass is not.
+                                val tilt = !signals.reduceMotion
+                                rotationY = if (tilt) pageOffset * -18f else 0f
                                 cameraDistance = 12f * density.density
                                 transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                scaleX = 1f - 0.08f * abs(pageOffset)
-                                scaleY = 1f - 0.08f * abs(pageOffset)
-                                alpha = 1f - 0.25f * abs(pageOffset).coerceIn(0f, 1f)
+                                scaleX = if (tilt) 1f - 0.08f * abs(pageOffset) else 1f
+                                scaleY = if (tilt) 1f - 0.08f * abs(pageOffset) else 1f
+                                alpha = if (tilt) 1f - 0.25f * abs(pageOffset).coerceIn(0f, 1f) else 1f
                             },
                     ) {
                         WorkspacePane(
@@ -621,6 +748,10 @@ fun HomeScreen(
                     pocketItems = pocketItems,
                     byComponent = byComponent,
                     iconBitmaps = iconBitmaps,
+                    hazeState = hazeState,
+                    dark = dark,
+                    dockStyle = dockStyle,
+                    dimScrim = dimScrim,
                     onRegisterPocket = { rect -> register("pocket", DragEngine.TargetKind.POCKET, rect) },
                     onRegisterItem = { id, rect -> register(id, DragEngine.TargetKind.POCKET, rect) },
                     onLaunchApp = onLaunchApp,
@@ -636,6 +767,11 @@ fun HomeScreen(
             // --- Rosie dock: custom Layout, self-measured ------------------
             RosieDock(
                 phoneApp = phoneApp,
+                hazeState = hazeState,
+                dark = dark,
+                dockStyle = dockStyle,
+                pillStyle = pillStyle,
+                dimScrim = dimScrim,
                 onOpenDrawer = {
                     drawerOpen = true
                     onLog("DRAWER opened from dock")
@@ -659,6 +795,9 @@ fun HomeScreen(
                 query = drawerQuery,
                 onQueryChange = { drawerQuery = it },
                 iconBitmaps = iconBitmaps,
+                hazeState = hazeState,
+                dark = dark,
+                drawerStyle = drawerStyle,
                 onRegister = { id, rect -> register(id, DragEngine.TargetKind.WORKSPACE_CELL, rect) },
                 onLaunchApp = onLaunchApp,
                 onClose = {
@@ -666,6 +805,10 @@ fun HomeScreen(
                     onLog("DRAWER closed")
                 },
                 onCheckSlots = { checkSlots() },
+                onOpenDiagnostics = {
+                    diagnosticsOpen = true
+                    onLog("DIAGNOSTICS opened")
+                },
                 homeRoleHeld = homeRoleHeld,
                 preferredHome = preferredHome,
                 statusLine = statusLine,
@@ -681,6 +824,32 @@ fun HomeScreen(
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
                 onExportCrash = onExportCrash,
+            )
+        }
+
+        // --- hidden Material diagnostics screen (for Robert's eye, not a
+        //     settings screen): current tier, blur radius, tint, Haze flag.
+        if (diagnosticsOpen) {
+            MaterialDiagnostics(
+                dark = dark,
+                tier = tier,
+                signals = signals,
+                dockLuminance = dockLuminance,
+                dimScrim = dimScrim,
+                wallpaperChoice = wallpaperChoice,
+                onWallpaperChange = onWallpaperChange,
+                forceOpaque = forceOpaque,
+                onForceOpaqueChange = { value ->
+                    forceOpaque = value
+                    onLog("MATERIAL force Tier-3 fallback=$value (diagnostics switch)")
+                },
+                hazeState = hazeState,
+                drawerStyle = drawerStyle,
+                onClose = {
+                    diagnosticsOpen = false
+                    onLog("DIAGNOSTICS closed")
+                },
+                onLog = onLog,
             )
         }
 
@@ -703,52 +872,197 @@ fun HomeScreen(
             }
         }
 
-        // --- rename dialog (Edit pill) --------------------------------------
+        // --- rename dialog (Edit pill): own window, blurred behind it ----
         if (renameTarget != null) {
-            AlertDialog(
-                onDismissRequest = { renameTarget = null },
-                title = { Text("Rename ${renameTarget!!.label}") },
-                text = {
-                    TextField(
-                        value = renameText,
-                        onValueChange = { renameText = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+            RenameDialog(
+                dark = dark,
+                crossBlur = signals.crossWindowBlurEnabled,
+                title = "Rename ${renameTarget!!.label}",
+                text = renameText,
+                onTextChange = { renameText = it },
+                onSave = {
+                    val target = renameTarget!!
+                    if (renameText.isNotBlank()) {
+                        repository.renameItem(target.component.flattenToString(), renameOrigin, renameText.trim())
+                        onLog("RENAME ${target.label} -> ${renameText.trim()} ($renameOrigin)")
+                    }
+                    renameTarget = null
                 },
-                confirmButton = {
-                    TextButton(onClick = {
-                        val target = renameTarget!!
-                        if (renameText.isNotBlank()) {
-                            repository.renameItem(target.component.flattenToString(), renameOrigin, renameText.trim())
-                            onLog("RENAME ${target.label} -> ${renameText.trim()} ($renameOrigin)")
-                        }
-                        renameTarget = null
-                    }) { Text("Save") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
-                },
+                onDismiss = { renameTarget = null },
             )
         }
     }
 }
 
-/** Arc-band shape: top edge arches up at the centre by the sagitta. */
-private class ArcBandShape(private val sagittaPx: Float) : Shape {
-    override fun createOutline(
-        size: androidx.compose.ui.geometry.Size,
-        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
-        density: androidx.compose.ui.unit.Density,
-    ): androidx.compose.ui.graphics.Outline {
-        val path = Path().apply {
-            moveTo(0f, sagittaPx)
-            quadraticBezierTo(size.width / 2f, -sagittaPx, size.width, sagittaPx)
-            lineTo(size.width, size.height)
-            lineTo(0f, size.height)
-            close()
+/**
+ * Rename dialog (Edit pill): a real Dialog — its own window — so the
+ * launcher behind it is blurred with Window.setBackgroundBlurRadius
+ * (80 px, plan S3), the C-mode mechanism confined to the dialog window.
+ * Haze cannot blur across windows, so the dialog surface itself is a
+ * translucent pearl/Flint tint over the system-blurred launcher. When
+ * cross-window blur is off the radius is a no-op and the dialog is just
+ * the translucent surface — the dialog says which, on its face.
+ */
+@Composable
+private fun RenameDialog(
+    dark: Boolean,
+    crossBlur: Boolean,
+    title: String,
+    text: String,
+    onTextChange: (String) -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.setBackgroundBlurRadius(DIALOG_BLUR_RADIUS_PX)
+            window?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
         }
-        return androidx.compose.ui.graphics.Outline.Generic(path)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(
+                    if (dark) RosieTokens.FLINT.copy(alpha = 0.88f)
+                    else RosieTokens.PEARL.copy(alpha = 0.88f),
+                )
+                .padding(20.dp),
+        ) {
+            Column {
+                Text(
+                    title,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (dark) Color.White else RosieTokens.SLOT_LABEL,
+                )
+                Text(
+                    "Dialog window blur: ${DIALOG_BLUR_RADIUS_PX}px (cross-window blur ${if (crossBlur) "on" else "OFF — surface only"})",
+                    fontSize = 11.sp,
+                    color = if (dark) Color(0xFFB9C4CE) else Color(0xFF44505A),
+                )
+                Spacer(Modifier.height(12.dp))
+                TextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    TextButton(onClick = onSave) { Text("Save") }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Hidden Material diagnostics screen — for Robert's eye, NOT a settings
+ * screen. Shows the current tier, blur radius, tint, Haze flag and every
+ * tier signal, the wallpaper switcher, and a force-Tier-3 switch so the
+ * degradation fallback can be looked at on demand.
+ */
+@OptIn(ExperimentalHazeApi::class)
+@Composable
+private fun MaterialDiagnostics(
+    dark: Boolean,
+    tier: MaterialTier,
+    signals: MaterialSignals,
+    dockLuminance: Float,
+    dimScrim: Boolean,
+    wallpaperChoice: Int,
+    onWallpaperChange: (Int) -> Unit,
+    forceOpaque: Boolean,
+    onForceOpaqueChange: (Boolean) -> Unit,
+    hazeState: HazeState,
+    drawerStyle: GlassStyle?,
+    onClose: () -> Unit,
+    onLog: (String) -> Unit,
+) {
+    val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
+    val hintColor = if (dark) Color(0xFFB9C4CE) else Color(0xFF44505A)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .then(
+                if (drawerStyle != null) {
+                    Modifier.hazeGlass(input = HazeInput.Backdrop(hazeState), style = drawerStyle)
+                } else {
+                    Modifier.background(
+                        if (dark) RosieTokens.FALLBACK_FILL_DARK else RosieTokens.FALLBACK_FILL,
+                    )
+                },
+            ),
+    ) {
+        Column(Modifier.fillMaxSize().padding(16.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Material diagnostics", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = RosieTokens.ACCENT)
+                OutlinedButton(onClick = onClose) { Text("Close") }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("Hidden screen for Robert's eye — not a settings screen.", fontSize = 12.sp, color = hintColor)
+            Spacer(Modifier.height(12.dp))
+            Text("Tier: ${tier.name} — ${tier.label()}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = labelColor)
+            Text("Style: ${styleSummary(dark, tier)}", fontSize = 13.sp, color = labelColor)
+            Text("Haze flag (cross-window blur enabled): ${signals.crossWindowBlurEnabled}", fontSize = 13.sp, color = labelColor)
+            Text("Dark mode (system): $dark — Flint #161616 in dark, Pearl #F4F7FA in light", fontSize = 13.sp, color = labelColor)
+            Text(
+                "Dock-zone luminance: ${"%.2f".format(dockLuminance)} — dim scrim (35% black): ${if (dimScrim) "ON" else "off"}",
+                fontSize = 13.sp,
+                color = labelColor,
+            )
+            Text("Dialog blur: ${DIALOG_BLUR_RADIUS_PX}px (Window.setBackgroundBlurRadius)", fontSize = 13.sp, color = labelColor)
+            Spacer(Modifier.height(8.dp))
+            Text("Signals: ${signals.describe()}", fontSize = 13.sp, color = labelColor)
+            Text(
+                "Android has no Reduce Transparency toggle — the wired equivalents are disable-window-blurs + cross-window blur (see log).",
+                fontSize = 12.sp,
+                color = hintColor,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("Wallpaper", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = labelColor)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onWallpaperChange(RosieTokens.WALLPAPER_W1); onLog("WALLPAPER -> W1 calibration") }) {
+                    Text(if (wallpaperChoice == RosieTokens.WALLPAPER_W1) "W1 ●" else "W1")
+                }
+                OutlinedButton(onClick = { onWallpaperChange(RosieTokens.WALLPAPER_W2); onLog("WALLPAPER -> W2 photo") }) {
+                    Text(if (wallpaperChoice == RosieTokens.WALLPAPER_W2) "W2 photo ●" else "W2 photo")
+                }
+                OutlinedButton(onClick = { onWallpaperChange(RosieTokens.WALLPAPER_W3); onLog("WALLPAPER -> W3 pearl") }) {
+                    Text(if (wallpaperChoice == RosieTokens.WALLPAPER_W3) "W3 ●" else "W3")
+                }
+            }
+            Text(
+                "W1 = calibration pattern (blur measuring tool). W2 = mountain-lake photo (default). W3 = plain pearl gradient.",
+                fontSize = 12.sp,
+                color = hintColor,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("Fallback test", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = labelColor)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onForceOpaqueChange(!forceOpaque) }) {
+                    Text(if (forceOpaque) "Tier-3 fallback FORCED — tap to restore glass" else "Force Tier-3 fallback")
+                }
+            }
+            Text(
+                "Forcing Tier 3 shows the near-opaque degradation fallback. It is NOT the material — turn it off to see the real glass again.",
+                fontSize = 12.sp,
+                color = hintColor,
+            )
+        }
     }
 }
 
@@ -763,6 +1077,18 @@ private fun WorkspacePane(
     onRegister: (String, Rect) -> Unit,
     onLaunchApp: (RosieApp) -> Unit,
 ) {
+    // Icon labels sit directly on the wallpaper (no glass): white with a
+    // soft shadow, so they read over bright and dark art alike. (On the
+    // W1 calibration pattern white-on-white stripes are unreadable by
+    // construction — that wallpaper is a measuring tool, not a look.)
+    val labelStyle = TextStyle(
+        color = Color.White,
+        shadow = Shadow(
+            color = Color.Black.copy(alpha = 0.45f),
+            offset = Offset(0f, 2f),
+            blurRadius = 4f,
+        ),
+    )
     Column(
         Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -770,16 +1096,14 @@ private fun WorkspacePane(
         if (pane == RosieTokens.HOME_PANE) {
             Text(
                 "HOME — flip clock + weather hero arrives in S4",
-                color = Color(0xFF44505A),
-                fontSize = 11.sp,
+                style = labelStyle.copy(fontSize = 11.sp),
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = TextAlign.Center,
             )
         } else {
             Text(
                 "Pane $pane${if (pane == 0) " — News feed (v2)" else ""}",
-                color = Color(0xFF44505A),
-                fontSize = 11.sp,
+                style = labelStyle.copy(fontSize = 11.sp),
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = TextAlign.Center,
             )
@@ -832,14 +1156,19 @@ private fun WorkspacePane(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     label,
-                                    fontSize = 12.sp,
+                                    style = labelStyle.copy(fontSize = 12.sp),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center,
-                                    color = Color(0xFF16324A),
                                 )
                                 if (app.isWorkProfile) {
-                                    Text(" (work)", fontSize = 10.sp, color = Color(0xFF8A94A0))
+                                    Text(
+                                        " (work)",
+                                        style = labelStyle.copy(
+                                            fontSize = 10.sp,
+                                            color = Color.White.copy(alpha = 0.8f),
+                                        ),
+                                    )
                                 }
                             }
                         }
@@ -851,31 +1180,57 @@ private fun WorkspacePane(
 }
 
 /** The Dock Pocket: second dock ABOVE the main dock, same height, empty by default. */
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun PocketStrip(
     pocketItems: List<HomeItem>,
     byComponent: Map<String, RosieApp>,
     iconBitmaps: Map<String, Bitmap?>,
+    hazeState: HazeState,
+    dark: Boolean,
+    dockStyle: GlassStyle?,
+    dimScrim: Boolean,
     onRegisterPocket: (Rect) -> Unit,
     onRegisterItem: (String, Rect) -> Unit,
     onLaunchApp: (RosieApp) -> Unit,
 ) {
     val density = LocalDensity.current
+    val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
     Box(
         Modifier
             .fillMaxWidth()
             .height(RosieTokens.DOCK_HEIGHT_DP + RosieTokens.ARC_SAGITTA_DP)
             .padding(horizontal = 12.dp)
-            .clip(ArcBandShape(with(density) { RosieTokens.ARC_SAGITTA_DP.toPx() }))
-            // S2 Tier 3 fallback fill — near-opaque pearl, NOT the Haze material (S3).
-            .background(RosieTokens.FALLBACK_FILL)
+            .clip(RosieArcShape(with(density) { RosieTokens.ARC_SAGITTA_DP.toPx() }))
+            // Bright-content dimming: a 35% black scrim UNDER the glass
+            // when the wallpaper behind the dock is bright (S0 P7).
+            .then(
+                if (dimScrim) Modifier.background(Color.Black.copy(alpha = DIM_SCRIM_ALPHA))
+                else Modifier,
+            )
             .onGloballyPositioned { coords -> onRegisterPocket(coords.boundsInRoot()) },
         contentAlignment = Alignment.Center,
     ) {
+        // The material: real Haze glass — or the Tier-3 near-opaque
+        // fallback when the tier is OPAQUE (a degradation, not the
+        // material; the log says so when it engages).
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(
+                    if (dockStyle != null) {
+                        Modifier.hazeGlass(input = HazeInput.Backdrop(hazeState), style = dockStyle)
+                    } else {
+                        Modifier.background(
+                            if (dark) RosieTokens.FALLBACK_FILL_DARK else RosieTokens.FALLBACK_FILL,
+                        )
+                    },
+                ),
+        )
         if (pocketItems.isEmpty()) {
             Text(
                 "Drag apps here",
-                color = RosieTokens.SLOT_LABEL,
+                color = labelColor,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -913,7 +1268,7 @@ private fun PocketStrip(
                                 Text(label.take(1), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                             }
                         }
-                        Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = RosieTokens.SLOT_LABEL)
+                        Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = labelColor)
                     }
                 }
             }
@@ -957,15 +1312,22 @@ private fun ArcIndicator(paneIndex: Int) {
  * by construction. All Apps left, Phone pill centre (in dock material,
  * NEVER a blue fill — D-S30), Pocket right.
  */
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun RosieDock(
     phoneApp: RosieApp?,
+    hazeState: HazeState,
+    dark: Boolean,
+    dockStyle: GlassStyle?,
+    pillStyle: GlassStyle?,
+    dimScrim: Boolean,
     onOpenDrawer: () -> Unit,
     onTogglePocket: () -> Unit,
     onLaunchPhone: () -> Unit,
     onRegister: (String, DragEngine.TargetKind, Rect) -> Unit,
 ) {
     val density = LocalDensity.current
+    val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
     Box(
         Modifier
             .fillMaxWidth()
@@ -975,13 +1337,34 @@ private fun RosieDock(
             },
     ) {
         // Arc band: same shape as the indicator's curve, flush bottom.
-        // S2 Tier 3 fallback fill — near-opaque pearl, NOT Haze (S3).
+        // The glass shape IS the arc (one shape, one truth) — the rim
+        // refraction band follows the visible edge. Bright-content
+        // dimming sits under the glass; the Tier-3 fallback replaces the
+        // glass only when the tier is OPAQUE (a degradation, not the
+        // material).
         Box(
             Modifier
                 .fillMaxSize()
-                .clip(ArcBandShape(with(density) { RosieTokens.ARC_SAGITTA_DP.toPx() }))
-                .background(RosieTokens.FALLBACK_FILL),
-        )
+                .clip(RosieArcShape(with(density) { RosieTokens.ARC_SAGITTA_DP.toPx() }))
+                .then(
+                    if (dimScrim) Modifier.background(Color.Black.copy(alpha = DIM_SCRIM_ALPHA))
+                    else Modifier,
+                ),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (dockStyle != null) {
+                            Modifier.hazeGlass(input = HazeInput.Backdrop(hazeState), style = dockStyle)
+                        } else {
+                            Modifier.background(
+                                if (dark) RosieTokens.FALLBACK_FILL_DARK else RosieTokens.FALLBACK_FILL,
+                            )
+                        },
+                    ),
+            )
+        }
         // Slots sit at the bottom of the band (below the arch rise).
         Layout(
             content = {
@@ -994,14 +1377,22 @@ private fun RosieDock(
                         .clickable(onClick = onOpenDrawer),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Apps", color = RosieTokens.SLOT_LABEL, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("Apps", color = labelColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
                 // Phone pill — centre (fixed chrome, dock material, NOT blue).
                 Box(
                     Modifier
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(RosieTokens.PHONE_PILL_FILL)
+                        .then(
+                            if (pillStyle != null) {
+                                Modifier.hazeGlass(input = HazeInput.Backdrop(hazeState), style = pillStyle)
+                            } else {
+                                Modifier.background(
+                                    if (dark) RosieTokens.PHONE_PILL_FILL_DARK else RosieTokens.PHONE_PILL_FILL,
+                                )
+                            },
+                        )
                         .onGloballyPositioned { coords ->
                             onRegister("slot:phone", DragEngine.TargetKind.DOCK, coords.boundsInRoot())
                         }
@@ -1024,7 +1415,7 @@ private fun RosieDock(
                         .clickable(onClick = onTogglePocket),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Pocket", color = RosieTokens.SLOT_LABEL, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("Pocket", color = labelColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             },
             modifier = Modifier
@@ -1049,16 +1440,21 @@ private fun RosieDock(
 }
 
 /** Basic drawer: alphabetical list, search at top, launch, drag-to-home. */
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun DrawerOverlay(
     apps: List<RosieApp>,
     query: String,
     onQueryChange: (String) -> Unit,
     iconBitmaps: Map<String, Bitmap?>,
+    hazeState: HazeState,
+    dark: Boolean,
+    drawerStyle: GlassStyle?,
     onRegister: (String, Rect) -> Unit,
     onLaunchApp: (RosieApp) -> Unit,
     onClose: () -> Unit,
     onCheckSlots: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
     homeRoleHeld: Boolean?,
     preferredHome: Boolean?,
     statusLine: String,
@@ -1075,10 +1471,26 @@ private fun DrawerOverlay(
     onImportBackup: () -> Unit,
     onExportCrash: () -> Unit,
 ) {
+    // The drawer stays an IN-WINDOW overlay (the drag handoff needs the
+    // root pointerInput to see drawer drags — a Dialog window would break
+    // it), so it wears the same in-window Haze glass as the dock, over
+    // the same launcher-drawn wallpaper. Dialogs, which are their own
+    // windows, use Window.setBackgroundBlurRadius instead (see
+    // RenameDialog).
+    val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
+    val hintColor = if (dark) Color(0xFFB9C4CE) else Color(0xFF44505A)
     Box(
         Modifier
             .fillMaxSize()
-            .background(RosieTokens.PEARL.copy(alpha = 0.98f)),
+            .then(
+                if (drawerStyle != null) {
+                    Modifier.hazeGlass(input = HazeInput.Backdrop(hazeState), style = drawerStyle)
+                } else {
+                    Modifier.background(
+                        if (dark) RosieTokens.FALLBACK_FILL_DARK else RosieTokens.FALLBACK_FILL,
+                    )
+                },
+            ),
     ) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
             Row(
@@ -1101,7 +1513,7 @@ private fun DrawerOverlay(
             Text(
                 "Long-press an app and drag — the drawer dismisses mid-drag and the Pocket opens.",
                 fontSize = 12.sp,
-                color = Color(0xFF44505A),
+                color = hintColor,
             )
             Spacer(Modifier.height(8.dp))
             LazyColumn(
@@ -1137,26 +1549,26 @@ private fun DrawerOverlay(
                             }
                         }
                         Spacer(Modifier.width(12.dp))
-                        Text(app.label.toString(), fontSize = 15.sp, color = RosieTokens.SLOT_LABEL)
+                        Text(app.label.toString(), fontSize = 15.sp, color = labelColor)
                         if (app.isWorkProfile) {
-                            Text(" (work)", fontSize = 11.sp, color = Color(0xFF8A94A0))
+                            Text(" (work)", fontSize = 11.sp, color = hintColor)
                         }
                     }
                 }
                 if (apps.isEmpty()) {
                     item {
-                        Text("No apps match “$query”.", fontSize = 14.sp, color = Color(0xFF44505A))
+                        Text("No apps match “$query”.", fontSize = 14.sp, color = hintColor)
                     }
                 }
                 // --- Rosie controls (S1 flows, kept working) --------------
                 item {
                     Spacer(Modifier.height(16.dp))
-                    Text("Rosie — 0.1.0-s2", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("Home role held: ${homeRoleHeld?.toString() ?: "…"}", fontSize = 13.sp)
-                    Text("Preferred Home: ${preferredHome?.toString() ?: "…"}", fontSize = 13.sp)
-                    Text("Apps listed: $appCount (profiles: $profilesSeen, private-space hidden: $privateAppsHidden)", fontSize = 13.sp)
-                    Text("Starter set seeded this run: $seedRan", fontSize = 13.sp)
-                    Text(statusLine, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Rosie — 0.1.0-s3", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
+                    Text("Home role held: ${homeRoleHeld?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
+                    Text("Preferred Home: ${preferredHome?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
+                    Text("Apps listed: $appCount (profiles: $profilesSeen, private-space hidden: $privateAppsHidden)", fontSize = 13.sp, color = labelColor)
+                    Text("Starter set seeded this run: $seedRan", fontSize = 13.sp, color = labelColor)
+                    Text(statusLine, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = labelColor)
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onRequestHomeRole) { Text("Set as Home") }
@@ -1174,15 +1586,19 @@ private fun DrawerOverlay(
                         }
                         OutlinedButton(onClick = onCheckSlots) { Text("Check dock slots") }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onOpenDiagnostics) { Text("Material diagnostics") }
+                    }
                     Spacer(Modifier.height(12.dp))
-                    Text("Log", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text("Log", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = labelColor)
                     for (line in eventLog.take(8)) {
-                        Text(line, fontSize = 11.sp, color = Color(0xFF44505A))
+                        Text(line, fontSize = 11.sp, color = hintColor)
                     }
                     if (seedLog.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
                         for (line in seedLog.takeLast(4)) {
-                            Text(line, fontSize = 11.sp, color = Color(0xFF44505A))
+                            Text(line, fontSize = 11.sp, color = hintColor)
                         }
                     }
                     Spacer(Modifier.height(24.dp))
