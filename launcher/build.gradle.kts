@@ -1,4 +1,4 @@
-// Rosie Home S3 — LAUNCHER CORE + ROSIE MATERIAL (production code).
+// Rosie Home S4 — LAUNCHER CORE + ROSIE MATERIAL + FLIP CLOCK / WEATHER HERO (production code).
 // Stack pinned by S0 (S0_DECISION_RECORD.md): AGP 9.5.0, Gradle 9.6.0,
 // Kotlin 2.4.21 (AGP built-in — NEVER apply `org.jetbrains.kotlin.android`;
 // CI run 46158809877 failed on exactly that), Compose 1.12.1, androidx
@@ -26,8 +26,8 @@ android {
         applicationId = "com.rosie.home"
         minSdk = 31
         targetSdk = 37
-        versionCode = 3
-        versionName = "0.1.0-s3"
+        versionCode = 4
+        versionName = "0.1.0-s4"
     }
 
     buildTypes {

@@ -26,6 +26,8 @@ object Prefs {
     val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
     /** S3 wallpaper choice: 0 = W1 calibration, 1 = W2 photo (default), 2 = W3 pearl gradient. */
     val KEY_WALLPAPER = intPreferencesKey("wallpaper_choice")
+    /** S4 flip-clock visibility: true = shown (default), false = hidden. Position is locked either way. */
+    val KEY_CLOCK_VISIBLE = booleanPreferencesKey("clock_visible")
 
     suspend fun seedSchemaVersion(context: Context): Int =
         context.rosieDataStore.data.map { it[KEY_LAYOUT_SEED_SCHEMA_VERSION] ?: 0 }.first()
@@ -53,5 +55,12 @@ object Prefs {
 
     suspend fun setWallpaperChoice(context: Context, choice: Int) {
         context.rosieDataStore.edit { it[KEY_WALLPAPER] = choice }
+    }
+
+    suspend fun clockVisible(context: Context): Boolean =
+        context.rosieDataStore.data.map { it[KEY_CLOCK_VISIBLE] ?: true }.first()
+
+    suspend fun setClockVisible(context: Context, visible: Boolean) {
+        context.rosieDataStore.edit { it[KEY_CLOCK_VISIBLE] = visible }
     }
 }

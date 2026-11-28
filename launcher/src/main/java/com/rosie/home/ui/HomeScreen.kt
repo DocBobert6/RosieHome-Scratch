@@ -140,6 +140,13 @@ import kotlin.math.roundToInt
  * dialog window. A hidden Material diagnostics screen (drawer footer)
  * shows the current tier, blur radius, tint and Haze flag.
  *
+ * S4 — Flip clock + weather hero (see ui/FlipClock.kt): split-flap clock
+ * on a Rosie tile on the centre (Home) pane, centred above the workspace
+ * grid; tap clock -> Clock app, tap weather -> forecast app (demo data
+ * only, no network); 650 ms long-press on the clock opens the ring
+ * Easter egg (cosmetic only). Position locked, visibility toggleable
+ * off from the drawer footer (persisted in DataStore).
+ *
  * S1 flows kept working: Home-role flow, backup/restore, crash export,
  * maroon-rose icon — their controls now live in the drawer footer.
  */
@@ -159,6 +166,8 @@ fun HomeScreen(
     hasCrash: Boolean,
     wallpaperChoice: Int,
     onWallpaperChange: (Int) -> Unit,
+    clockVisible: Boolean,
+    onClockVisibleChange: (Boolean) -> Unit,
     repository: LayoutRepository,
     appModel: AppModel,
     onRequestHomeRole: () -> Unit,
@@ -237,6 +246,66 @@ fun HomeScreen(
         component?.let { byComponent[it] }
     }
 
+    // --- S4 ring Easter egg: 4 shortcut slots (Phone / Messages /
+    //     Camera / Clock), resolved at runtime; a slot that does not
+    //     resolve is shown greyed out and does nothing. ---------------
+    var ringOpen by remember { mutableStateOf(false) }
+    val ringShortcuts = remember(apps) {
+        val phone = StarterSetPhone.resolve(context)?.let { byComponent[it] }
+        val messages = resolveMessagesComponent(context)?.let { byComponent[it] }
+        val camera = resolveCameraComponent(context)?.let { byComponent[it] }
+        val clock = resolveClockComponent(context)?.let { byComponent[it] }
+        listOf(
+            RingShortcut("Phone", phone),
+            RingShortcut("Messages", messages),
+            RingShortcut("Camera", camera),
+            RingShortcut("Clock", clock),
+        )
+    }
+    LaunchedEffect(ringShortcuts) {
+        val resolved = ringShortcuts.count { it.app != null }
+        onLog(
+            "RING shortcuts resolved $resolved/4: " +
+                ringShortcuts.joinToString { "${it.label}=${if (it.app != null) "yes" else "NO"}" },
+        )
+    }
+
+    // --- S4 tap targets: Clock app + weather/forecast app. --------------
+    // Clock: AlarmClock intent first; fall back to any installed app
+    // labelled "Clock". Weather: CATEGORY_APP_WEATHER first; fall back
+    // to any installed app whose label/package mentions weather. If
+    // nothing resolves, the tap does nothing and the log says so — no
+    // fake forecast screen is ever shown.
+    fun openClockApp() {
+        val clockComponent = resolveClockComponent(context)
+        val clockApp = clockComponent?.let { byComponent[it] }
+            ?: apps.firstOrNull { it.label.toString().equals("Clock", ignoreCase = true) }
+        if (clockApp != null) {
+            onLaunchApp(clockApp)
+            onLog("CLOCK opened ${clockApp.label}")
+        } else {
+            android.widget.Toast.makeText(context, "No Clock app found", android.widget.Toast.LENGTH_SHORT).show()
+            onLog("CLOCK no Clock app resolves on this device — tap does nothing")
+        }
+    }
+    fun openWeatherApp() {
+        val weatherIntent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+            .addCategory("android.intent.category.APP_WEATHER")
+        val weatherComponent = resolveComponent(context, weatherIntent)
+        val weatherApp = weatherComponent?.let { byComponent[it] }
+            ?: apps.firstOrNull {
+                it.label.toString().contains("weather", ignoreCase = true) ||
+                    it.component.packageName.contains("weather", ignoreCase = true)
+            }
+        if (weatherApp != null) {
+            onLaunchApp(weatherApp)
+            onLog("WEATHER opened ${weatherApp.label}")
+        } else {
+            android.widget.Toast.makeText(context, "No weather app installed", android.widget.Toast.LENGTH_SHORT).show()
+            onLog("WEATHER no weather app resolves on this device — tap does nothing (no fake forecast shown)")
+        }
+    }
+
     // --- S3 material: one HazeState per screen --------------------------
     // Light Rosie / Dark Rosie (Flint) follow the SYSTEM setting (S8's
     // theme picker is later — for S3 there is no picker).
@@ -277,6 +346,10 @@ fun HomeScreen(
     }
     val pillStyle = remember(dark, tier) { rosiePillStyle(dark, tier) }
     val drawerStyle = remember(dark, tier) { rosieDrawerStyle(dark, tier) }
+    // S4 clock tile: same glass family, 24dp tile radius (S0 P7).
+    val clockStyle = remember(dark, tier) {
+        rosieGlassStyle(dark, tier, RoundedCornerShape(RosieTokens.CLOCK_TILE_RADIUS_DP))
+    }
 
     // --- launcher-drawn wallpaper (the only thing Haze ever sees) --------
     // W2 photo is the default; W1 is the calibration pattern, W3 a pearl
@@ -391,6 +464,11 @@ fun HomeScreen(
     BackHandler(enabled = pocketOpen && !drawerOpen) {
         pocketOpen = false
         onLog("BACK pocket closed (predictive back)")
+    }
+    // S4 ring: back dismisses it (tap elsewhere does too).
+    BackHandler(enabled = ringOpen) {
+        ringOpen = false
+        onLog("RING dismissed (back)")
     }
 
     // --- drag handling (root-level: survives drawer dismissal) ------------
@@ -706,6 +784,22 @@ fun HomeScreen(
                             byComponent = byComponent,
                             iconBitmaps = iconBitmaps,
                             appModel = appModel,
+                            hero = if (clockVisible) {
+                                {
+                                    FlipClockHero(
+                                        hazeState = hazeState,
+                                        dark = dark,
+                                        clockStyle = clockStyle,
+                                        dimScrim = dimScrim,
+                                        onOpenClock = { openClockApp() },
+                                        onOpenWeather = { openWeatherApp() },
+                                        onRingOpen = { ringOpen = true },
+                                        onLog = onLog,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             onRegister = { id, rect -> register(id, DragEngine.TargetKind.WORKSPACE_CELL, rect) },
                             onLaunchApp = onLaunchApp,
                         )
@@ -809,6 +903,8 @@ fun HomeScreen(
                     diagnosticsOpen = true
                     onLog("DIAGNOSTICS opened")
                 },
+                clockVisible = clockVisible,
+                onClockVisibleChange = onClockVisibleChange,
                 homeRoleHeld = homeRoleHeld,
                 preferredHome = preferredHome,
                 statusLine = statusLine,
@@ -849,6 +945,21 @@ fun HomeScreen(
                     diagnosticsOpen = false
                     onLog("DIAGNOSTICS closed")
                 },
+                onLog = onLog,
+            )
+        }
+
+        // --- S4 ring Easter egg overlay (cosmetic only) ------------------
+        if (ringOpen) {
+            RingOverlay(
+                shortcuts = ringShortcuts,
+                iconBitmaps = iconBitmaps,
+                onLaunch = { app, via ->
+                    ringOpen = false
+                    onLaunchApp(app)
+                    onLog("RING launched ${app.label} via $via")
+                },
+                onDismiss = { ringOpen = false },
                 onLog = onLog,
             )
         }
@@ -1074,6 +1185,7 @@ private fun WorkspacePane(
     byComponent: Map<String, RosieApp>,
     iconBitmaps: Map<String, Bitmap?>,
     appModel: AppModel,
+    hero: (@Composable () -> Unit)? = null,
     onRegister: (String, Rect) -> Unit,
     onLaunchApp: (RosieApp) -> Unit,
 ) {
@@ -1093,13 +1205,15 @@ private fun WorkspacePane(
         Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // S4 hero: the flip clock + weather tile sits CENTRED on the
+        // Home pane, above the workspace grid. Other panes keep their
+        // label. When the clock is toggled off (hero == null) the Home
+        // pane is just the grid — position is locked either way.
         if (pane == RosieTokens.HOME_PANE) {
-            Text(
-                "HOME — flip clock + weather hero arrives in S4",
-                style = labelStyle.copy(fontSize = 11.sp),
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center,
-            )
+            if (hero != null) {
+                hero()
+                Spacer(Modifier.height(8.dp))
+            }
         } else {
             Text(
                 "Pane $pane${if (pane == 0) " — News feed (v2)" else ""}",
@@ -1455,6 +1569,8 @@ private fun DrawerOverlay(
     onClose: () -> Unit,
     onCheckSlots: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    clockVisible: Boolean,
+    onClockVisibleChange: (Boolean) -> Unit,
     homeRoleHeld: Boolean?,
     preferredHome: Boolean?,
     statusLine: String,
@@ -1563,12 +1679,25 @@ private fun DrawerOverlay(
                 // --- Rosie controls (S1 flows, kept working) --------------
                 item {
                     Spacer(Modifier.height(16.dp))
-                    Text("Rosie — 0.1.0-s3", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
+                    Text("Rosie — 0.1.0-s4", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
                     Text("Home role held: ${homeRoleHeld?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
                     Text("Preferred Home: ${preferredHome?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
                     Text("Apps listed: $appCount (profiles: $profilesSeen, private-space hidden: $privateAppsHidden)", fontSize = 13.sp, color = labelColor)
                     Text("Starter set seeded this run: $seedRan", fontSize = 13.sp, color = labelColor)
                     Text(statusLine, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = labelColor)
+                    Spacer(Modifier.height(8.dp))
+                    // S4: flip-clock visibility toggle (position is locked;
+                    // the clock can only be shown or hidden, never moved).
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onClockVisibleChange(!clockVisible) }) {
+                            Text(if (clockVisible) "Flip clock: On — tap to hide" else "Flip clock: Off — tap to show")
+                        }
+                    }
+                    Text(
+                        "Flip clock: position locked, long-press the clock for the ring.",
+                        fontSize = 12.sp,
+                        color = hintColor,
+                    )
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onRequestHomeRole) { Text("Set as Home") }

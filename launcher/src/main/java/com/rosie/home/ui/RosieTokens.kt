@@ -55,6 +55,16 @@ object RosieTokens {
     val SLOT_LABEL = Color(0xFF16324A)
     val PAGE_BEHIND = Color(0xFF0A0A0B)
 
+    /** S4 flip clock: digit size 56sp (plan wins; 34px too small — S0 P7), tile radius 24dp. */
+    const val FLIP_CLOCK_DIGIT_SP = 56
+    val CLOCK_TILE_RADIUS_DP = 24.dp
+
+    /** S4 flip animation: 180 ms total (90 ms away + swap + 90 ms back). */
+    const val FLIP_ANIMATION_MS = 180
+
+    /** S4 ring Easter egg (D-S12): 650 ms hold on the flip clock. */
+    const val RING_HOLD_MS = 650L
+
     /** 7 panes, centre pane (index 3) is Home. Pager is 7×201 virtual pages. */
     const val PANE_COUNT = 7
     const val HOME_PANE = 3
