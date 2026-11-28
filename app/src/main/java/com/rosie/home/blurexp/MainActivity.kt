@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -556,14 +557,10 @@ private fun BlurExpApp(activity: Activity, dProbe: String) {
                                 },
                             )
                             .onGloballyPositioned { coords ->
-                                // boundsInWindow() is not in this Compose
-                                // version; position + size is equivalent.
-                                val pos = coords.positionInWindow()
-                                dockRect = Rect(
-                                    pos.x, pos.y,
-                                    pos.x + coords.size.width,
-                                    pos.y + coords.size.height,
-                                )
+                                // boundsInWindow is a top-level extension in
+                                // androidx.compose.ui.layout (not a member) —
+                                // it needs its own import.
+                                dockRect = coords.boundsInWindow()
                             }
                             .pointerInput(Unit) {
                                 detectTapGestures(
