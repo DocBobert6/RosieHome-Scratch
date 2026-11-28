@@ -8,6 +8,8 @@ import com.rosie.home.ui.arcDropPx
 import com.rosie.home.ui.arcPointAt
 import com.rosie.home.ui.arcSagittaDp
 import com.rosie.home.ui.dockGlassShape
+import com.rosie.home.ui.dockTopArcYPx
+import com.rosie.home.ui.pocketBottomArcYPx
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,9 +38,17 @@ import org.junit.Test
  * test still cannot see rendered pixels; the device frame remains the
  * eye-check for "square bottom corners, no grass below them".
  *
- * What this does NOT prove: pixels on Robert's phone. The device frame
- * is still the eye-check for "reads as curved", "a bar not a lens"
- * and "flush" — see the S4.3 build log.
+ * S4.5: pocketBottomMeetsDockTopInSharedCoords is the gate the S4.4
+ * diagnosis demanded — it models the Pocket's bottom edge and the
+ * dock's top edge in the SAME Column coordinates (Pocket top = 0,
+ * dock top = band + sagitta, no dock offset), instead of asserting
+ * two drops from two different apexes are equal. The S4.2/S4.4 test
+ * did exactly that and passed while the phone showed 21.5dp of grass:
+ * the old bottom-arc offset (band only) made both drops equal in the
+ * test's frame while the laid-out apexes were a sagitta apart.
+ * What this still does NOT prove: pixels on Robert's phone. The
+ * device frame is still the eye-check for "reads as curved", "a bar
+ * not a lens" and "flush" — see the S4.3 build log.
  */
 class ArcGeometryTest {
 
@@ -54,8 +64,10 @@ class ArcGeometryTest {
 
     @Test
     fun sagitta880OverPocketChord() {
-        // Pocket chord = screen width less 12dp padding each side.
-        assertEquals(21.54f, arcSagittaDp(387.dp, 880.dp).value, 0.05f)
+        // S4.5: Pocket chord = full screen width (411dp) — the 12dp
+        // side inset is gone, so the Pocket's sagitta is the dock's
+        // 24.33dp, not the old 387dp chord's 21.54dp.
+        assertEquals(24.33f, arcSagittaDp(411.dp, 880.dp).value, 0.05f)
     }
 
     @Test
@@ -76,24 +88,61 @@ class ArcGeometryTest {
 
     @Test
     fun pocketBottomMeetsDockTopAtEveryX() {
-        // The Pocket's bottom edge and the dock's top edge are the same
-        // circle: at any offset x from the centre, both sit
-        // arcDropPx(x) below their shared apex. Sample the Pocket's
-        // half-chord (193.5dp) — including its ends, where the S4.1
-        // flat-bottom Pocket gaped 42px.
-        val radius = 880f
-        for (x in listOf(0f, 48f, 96f, 144f, 193.5f)) {
-            val dockTopDrop = arcDropPx(x, radius)
-            val pocketBottomDrop = arcDropPx(x, radius)
-            assertEquals(dockTopDrop, pocketBottomDrop, 0.001f)
+        // S4.5 — THE gate (replaces the S4.2/S4.4 version, which
+        // compared two drops from two different apexes and passed
+        // while the phone showed a sagitta of grass). Shared Column
+        // coordinates, in px at the 10a density (2.625): Pocket top
+        // = 0, Pocket layout height = band + sagitta, dock top =
+        // band + sagitta with NO dock offset. The Pocket's bottom
+        // edge (RosieArcBandShape, bottom-arc offset band + sagitta)
+        // and the dock's top edge must agree at every sampled x
+        // across the full 411dp chord, max deviation < 0.5dp.
+        val density = 2.625f
+        val chordPx = 411f * density
+        val radiusPx = 880f * density
+        val bandPx = 68f * density
+        val sagittaPx = arcSagittaDp(411.dp, 880.dp).value * density
+        val dockTopYPx = bandPx + sagittaPx
+        var maxDeviationDp = 0f
+        for (x in listOf(0f, 48f, 96f, 144f, 192f, 205.5f)) {
+            val pocketY = pocketBottomArcYPx(x * density, chordPx, radiusPx, bandPx)
+            val dockY = dockTopArcYPx(x * density, radiusPx, dockTopYPx)
+            val deviationDp = kotlin.math.abs(pocketY - dockY) / density
+            if (deviationDp > maxDeviationDp) maxDeviationDp = deviationDp
+            assertEquals(
+                "pocket bottom vs dock top at x=${x}dp differ by ${deviationDp}dp",
+                dockY, pocketY, 0.5f * density,
+            )
         }
-        // And the Pocket's ends meet the dock exactly at the Pocket's
-        // own sagitta: no step at the junction.
-        assertEquals(
-            arcSagittaDp(387.dp, 880.dp).value,
-            arcDropPx(193.5f, 880f),
-            0.05f,
-        )
+        assertTrue("max deviation $maxDeviationDp dp is not < 0.5dp", maxDeviationDp < 0.5f)
+    }
+
+    @Test
+    fun sharedCoordsGateCatchesOldOffsetAndDockOffset() {
+        // Discrimination for the gate above: the two wrong
+        // constructions the S4.4 diagnosis names must FAIL it.
+        // (a) Old bottom-arc offset (band only): the Pocket's bottom
+        // apex sits at band, a full sagitta above the dock's top apex.
+        // (b) The S4.5 brief's dock offset (−sagitta) on top of the
+        // fixed band+sagitta offset: the dock's apex drops to band
+        // while the Pocket's bottom stays at band+sagitta — the same
+        // sagitta gap, re-opened the other way.
+        val density = 2.625f
+        val chordPx = 411f * density
+        val radiusPx = 880f * density
+        val bandPx = 68f * density
+        val sagittaPx = arcSagittaDp(411.dp, 880.dp).value * density
+        val dockTopYPx = bandPx + sagittaPx
+        // (a) old offset: bottom apex = band + drop, dock = band + sagitta + drop.
+        val oldPocketY = bandPx + arcDropPx(0f, radiusPx)
+        val dockY = dockTopArcYPx(0f, radiusPx, dockTopYPx)
+        assertEquals(sagittaPx, dockY - oldPocketY, 0.5f)
+        assertTrue("old offset must deviate by ~a sagitta", (dockY - oldPocketY) / density > 20f)
+        // (b) dock offset: dock top = band, pocket bottom = band + sagitta.
+        val offsetDockY = dockTopArcYPx(0f, radiusPx, bandPx)
+        val pocketY = pocketBottomArcYPx(0f, chordPx, radiusPx, bandPx)
+        assertEquals(sagittaPx, pocketY - offsetDockY, 0.5f)
+        assertTrue("dock offset must deviate by ~a sagitta", (pocketY - offsetDockY) / density > 20f)
     }
 
     @Test
@@ -135,9 +184,9 @@ class ArcGeometryTest {
         // be; the bar-height equality above is the operative check.)
         val ratio = edgeHeight / centreHeight
         assertTrue("edge/centre ratio $ratio is not in the 2011 band", ratio in 0.70f..0.78f)
-        // The Pocket is a bar of the same shape, not a lens either:
+        // The Pocket is a band of the same shape, not a lens either:
         // its edge height is the same full bar.
-        val pocketSagitta = arcSagittaDp(387.dp, 880.dp).value
+        val pocketSagitta = arcSagittaDp(411.dp, 880.dp).value
         val pocketEdgeHeight = (barDp + pocketSagitta) - pocketSagitta
         assertEquals(barDp, pocketEdgeHeight, 0.5f)
     }

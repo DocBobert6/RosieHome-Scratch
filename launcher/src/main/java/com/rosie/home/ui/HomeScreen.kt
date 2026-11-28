@@ -16,6 +16,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -99,6 +101,7 @@ import dev.chrisbanes.haze.glass.hazeGlass
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -271,6 +274,22 @@ fun HomeScreen(
     var drawerQuery by remember { mutableStateOf("") }
     var rejectedDrops by remember { mutableStateOf(0) }
 
+    // --- S4.5 popup menu: one long-press, two outcomes ---------------
+    // The root detector's onDragStart (long-press fired) does NOT start
+    // a drag any more — it records a PENDING menu candidate and opens a
+    // 200ms window: move > 8dp -> drag (existing S4.4 behaviour, chip
+    // appears); still held at expiry -> menu opens; lift before expiry
+    // -> menu opens on release. See pendingMenuOutcome (S45Logic).
+    var appMenu by remember { mutableStateOf<AppMenuTarget?>(null) }
+    var pendingApp by remember { mutableStateOf<RosieApp?>(null) }
+    var pendingSource by remember { mutableStateOf<String?>(null) }
+    var pendingPane by remember { mutableStateOf(-1) }
+    var pendingCell by remember { mutableStateOf(-1) }
+    var pendingStartOffset by remember { mutableStateOf(Offset.Zero) }
+    var pendingJob by remember { mutableStateOf<Job?>(null) }
+    // S4.5 ring picker: which ring slot (0–3) the AppPickerSheet is editing.
+    var ringPickerSlot by remember { mutableStateOf<Int?>(null) }
+
     // --- S4.4 Phone picker: the Phone pill opens the dialer the user
     //     CHOSE, not a MATCH_DEFAULT_ONLY guess (D7 — fixed chrome,
     //     never a model item, never a prediction). No stored choice
@@ -303,6 +322,19 @@ fun HomeScreen(
     val savedPhoneLabel = remember(phoneApp, savedPhoneComponent) {
         phoneApp?.label?.toString()
             ?: savedPhoneComponent?.substringBefore("/")
+    }
+    // S4.5 (issue 4): log the saved choice at startup so the next
+    // report can distinguish "choice lost" from "choice never made".
+    // No behaviour change: a saved choice still opens directly and the
+    // picker never re-asks within one install. A fresh uninstall wipes
+    // DataStore, so the picker asks once on a brand-new install —
+    // expected, not a bug.
+    var phoneStartupLogged by remember { mutableStateOf(false) }
+    LaunchedEffect(savedPhoneComponent, apps) {
+        if (!phoneStartupLogged && apps.isNotEmpty()) {
+            phoneStartupLogged = true
+            onLog("PHONE saved choice: ${savedPhoneLabel ?: "none"}")
+        }
     }
     fun onPhoneTap() {
         val chosen = phoneApp
@@ -356,17 +388,43 @@ fun HomeScreen(
     //     is stored yet (the pill itself still asks — the ring is a
     //     display, the pill is the chooser). ---------------------------
     var ringOpen by remember { mutableStateOf(false) }
-    val ringShortcuts = remember(apps, phoneApp, dialerCandidates) {
-        val phone = phoneApp ?: dialerCandidates.firstOrNull()
-        val messages = resolveMessagesComponent(context)?.let { byComponent[it] }
-        val camera = resolveCameraComponent(context)?.let { byComponent[it] }
-        val clock = resolveClockComponent(context)?.let { byComponent[it] }
-        listOf(
-            RingShortcut("Phone", phone),
-            RingShortcut("Messages", messages),
-            RingShortcut("Camera", camera),
-            RingShortcut("Clock", clock),
-        )
+    // S4.5 (issue 7): ring slots are user-settable. Four DataStore keys
+    // (Prefs.KEY_RING_SLOT_0..3, flattened "package/class"); a saved
+    // slot overrides its default, absent = default. Slot 0 defaults to
+    // the saved Phone choice (or first dialer); 1–3 default to
+    // Messages / Camera / Clock. Ring slot 0 and the Phone pill choice
+    // are INDEPENDENT once slot 0 is edited — changing a ring shortcut
+    // never changes what the Phone pill opens.
+    var ringSlotComponents by remember { mutableStateOf<List<String?>>(listOf(null, null, null, null)) }
+    LaunchedEffect(Unit) {
+        ringSlotComponents = (0..3).map { Prefs.ringSlot(context, it) }
+    }
+    fun onPickRingSlot(slot: Int, app: RosieApp) {
+        val component = app.component.flattenToString()
+        ringSlotComponents = ringSlotComponents.toMutableList().also { it[slot] = component }
+        scope.launch { Prefs.setRingSlot(context, slot, component) }
+        ringPickerSlot = null
+        onLog("RING slot $slot set to ${app.label} $component (Phone pill choice unchanged)")
+    }
+    fun onResetRingSlot(slot: Int) {
+        ringSlotComponents = ringSlotComponents.toMutableList().also { it[slot] = null }
+        scope.launch { Prefs.setRingSlot(context, slot, null) }
+        ringPickerSlot = null
+        onLog("RING slot $slot reset to default")
+    }
+    val ringShortcuts = remember(apps, phoneApp, dialerCandidates, ringSlotComponents) {
+        val phoneDefault = phoneApp ?: dialerCandidates.firstOrNull()
+        val messagesDefault = resolveMessagesComponent(context)?.let { byComponent[it] }
+        val cameraDefault = resolveCameraComponent(context)?.let { byComponent[it] }
+        val clockDefault = resolveClockComponent(context)?.let { byComponent[it] }
+        val defaults = listOf(phoneDefault, messagesDefault, cameraDefault, clockDefault)
+        val labels = listOf("Phone", "Messages", "Camera", "Clock")
+        labels.mapIndexed { index, label ->
+            // A saved component that no longer resolves yields null:
+            // the slot renders greyed and never launches (long-press
+            // still opens the picker, so it is never stuck).
+            RingShortcut(label, resolveRingSlotApp(ringSlotComponents.getOrNull(index), defaults[index], byComponent))
+        }
     }
     LaunchedEffect(ringShortcuts) {
         val resolved = ringShortcuts.count { it.app != null }
@@ -428,6 +486,9 @@ fun HomeScreen(
     // window-blur toggles can change while Rosie runs); log tier changes.
     LaunchedEffect(Unit) {
         onLog("MATERIAL signals: ${signals.describe()}")
+        // S4.5 (issue 6): surface the tilt state at startup, so a
+        // future "I don't see it" can be answered from the log.
+        onLog("TILT ${if (!signals.reduceMotion) "on" else "off"} (reduceMotion=${signals.reduceMotion})")
         var last = signals
         while (true) {
             delay(5000)
@@ -591,6 +652,11 @@ fun HomeScreen(
         ringOpen = false
         onLog("RING dismissed (back)")
     }
+    // S4.5 menu: back dismisses it.
+    BackHandler(enabled = appMenu != null) {
+        appMenu = null
+        onLog("MENU dismissed (back)")
+    }
 
     // --- drag handling (root-level: survives drawer dismissal) ------------
     // S4.4 (drag hijack, S4.3 diagnosis 1a): a drag NEVER changes the
@@ -605,64 +671,106 @@ fun HomeScreen(
     // dragStartOffset is the anchor for that 24dp "left the drawer" test.
     var dragStartOffset by remember { mutableStateOf(Offset.Zero) }
     val dragDismissThresholdPx = with(density) { 24.dp.toPx() }
-    fun startDrag(offset: Offset) {
+    // S4.5: hit-test shared by the drag path and the pending-menu path.
+    // Returns (app, source, pane, cell) — pane/cell are -1 for drawer/pocket.
+    fun hitTestApp(offset: Offset): AppHit? {
         val drawerHit = if (drawerOpen) {
             registry.entries.firstOrNull { it.key.startsWith("drawer:") && it.value.contains(offset) }
         } else {
             null
         }
-        val pocketHit = registry.entries.firstOrNull {
-            it.key.startsWith("pocketitem:") && it.value.contains(offset)
+        // S4.5: pocket items only hit-test while the Pocket is OPEN —
+        // the registry is append-only, so a stale pocketitem rect from
+        // an earlier open session must not steal a workspace long-press
+        // (same class of bug as the S4.4 stale-pocket drop steal).
+        val pocketHit = if (pocketOpen) {
+            registry.entries.firstOrNull {
+                it.key.startsWith("pocketitem:") && it.value.contains(offset)
+            }
+        } else {
+            null
         }
         val cellHit = registry.entries.firstOrNull {
             it.key.startsWith("cell:") && it.value.contains(offset)
         }
-        when {
+        return when {
             drawerHit != null -> {
-                val app = byComponent[drawerHit.key.removePrefix("drawer:")] ?: return
-                dragging = true
-                dragApp = app
-                dragSource = "drawer"
-                dragOffset = offset
-                dragStartOffset = offset
-                // S4.4: drawer stays OPEN at drag start, Pocket stays
-                // exactly as it was. No hijack: the drop is the user's
-                // to aim once the drag leaves the drawer (24dp).
-                onLog("DRAG start app=${app.label} source=drawer — drawer stays OPEN, pocket unchanged (pocketOpen=$pocketOpen)")
+                val app = byComponent[drawerHit.key.removePrefix("drawer:")] ?: return null
+                AppHit(app, "drawer", -1, -1)
             }
             pocketHit != null -> {
-                val app = byComponent[pocketHit.key.removePrefix("pocketitem:")] ?: return
-                dragging = true
-                dragApp = app
-                dragSource = "pocket"
-                dragOffset = offset
-                dragStartOffset = offset
-                onLog("DRAG start app=${app.label} source=pocket — pocket stays OPEN")
+                val app = byComponent[pocketHit.key.removePrefix("pocketitem:")] ?: return null
+                AppHit(app, "pocket", -1, -1)
             }
             cellHit != null -> {
                 val parts = cellHit.key.split(":")
-                val pane = parts.getOrNull(1)?.toIntOrNull() ?: return
-                val cell = parts.getOrNull(2)?.toIntOrNull() ?: return
-                val item = placedCells[pane to cell] ?: run {
-                    onLog("DRAG start on empty cell $pane:$cell — no drag")
-                    return
-                }
-                val app = byComponent[item.componentName] ?: return
-                dragging = true
-                dragApp = app
-                dragSource = "workspace"
-                dragOriginPane = pane
-                dragOriginCell = cell
-                dragOffset = offset
-                dragStartOffset = offset
-                // S4.4: the Pocket is NOT opened here any more — opening
-                // it would shrink the workspace under the finger.
-                onLog("DRAG start app=${app.label} source=workspace pane=$pane cell=$cell — pocket unchanged (pocketOpen=$pocketOpen)")
+                val pane = parts.getOrNull(1)?.toIntOrNull() ?: return null
+                val cell = parts.getOrNull(2)?.toIntOrNull() ?: return null
+                val item = placedCells[pane to cell] ?: return null
+                val app = byComponent[item.componentName] ?: return null
+                AppHit(app, "workspace", pane, cell)
             }
-            else -> {
-                onLog("DRAG start on empty space — no drag")
-                return
-            }
+            else -> null
+        }
+    }
+    fun beginDrag(app: RosieApp, source: String, pane: Int, cell: Int, offset: Offset) {
+        dragging = true
+        dragApp = app
+        dragSource = source
+        dragOriginPane = pane
+        dragOriginCell = cell
+        dragOffset = offset
+        dragStartOffset = offset
+        when (source) {
+            "drawer" -> onLog("DRAG start app=${app.label} source=drawer — drawer stays OPEN, pocket unchanged (pocketOpen=$pocketOpen)")
+            "pocket" -> onLog("DRAG start app=${app.label} source=pocket — pocket stays OPEN")
+            else -> onLog("DRAG start app=${app.label} source=workspace pane=$pane cell=$cell — pocket unchanged (pocketOpen=$pocketOpen)")
+        }
+    }
+    // --- S4.5 popup-menu actions (issue 3) ---------------------------
+    // Every choice is logged. All writes go through the existing
+    // repository methods — no new DB work.
+    fun openAppMenu(app: RosieApp, source: String, pane: Int, cell: Int) {
+        appMenu = AppMenuTarget(app, source, pane, cell)
+        onLog("MENU opened app=${app.label} source=$source")
+    }
+    fun placeAppOnHome(app: RosieApp): Boolean {
+        val currentPane = DragEngine.paneIndex(pagerState.currentPage)
+        val target = firstFreeCell(placedCells.keys, currentPane)
+        if (target == null) {
+            Toast.makeText(context, "No free cells", Toast.LENGTH_SHORT).show()
+            onLog("MENU ${app.label} Add to home — NO free cells on any pane")
+            return false
+        }
+        repository.moveToWorkspace(
+            app.component.flattenToString(), 0L, app.label.toString(),
+            target.first, target.second,
+        )
+        onLog("MENU ${app.label} Add to home -> pane=${target.first} cell=${target.second}")
+        return true
+    }
+    fun onMenuAppInfo(app: RosieApp) {
+        val intent = android.content.Intent(
+            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            "package:${app.component.packageName}".toUri(),
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+            onLog("MENU ${app.label} App info opened")
+        } catch (e: Exception) {
+            onLog("MENU ${app.label} App info failed (${e.javaClass.simpleName})")
+        }
+    }
+    fun onMenuUninstall(app: RosieApp) {
+        val intent = android.content.Intent(
+            android.content.Intent.ACTION_DELETE,
+            "package:${app.component.packageName}".toUri(),
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+            onLog("MENU ${app.label} Uninstall requested")
+        } catch (e: Exception) {
+            onLog("MENU ${app.label} Uninstall failed (${e.javaClass.simpleName})")
         }
     }
 
@@ -757,7 +865,11 @@ fun HomeScreen(
                 onLog("DROP ${app.label} -> DOCK: fixed chrome, not a drop target — bounce-back")
             }
             else -> {
-                onLog("DROP ${app.label} -> no target — cancelled, bounce-back to origin")
+                // S4.5: a long-press drag that drops to no target must
+                // not fail silently — bounce-back AND a one-line hint
+                // (the drag gesture is undiscoverable as it stands).
+                rejectMsg = "Long-press, hold, then drag onto a cell"
+                onLog("DROP ${app.label} -> no target — cancelled, bounce-back to origin + hint shown")
             }
         }
         dragging = false
@@ -810,21 +922,98 @@ fun HomeScreen(
             // cancel — the in-progress gesture.
             .pointerInput(Unit) {
                 detectDragGesturesAfterLongPress(
-                    onDragStart = { offset -> startDrag(offset) },
-                    onDragEnd = { endDrag() },
+                    // S4.5 (issue 3): one long-press, two outcomes. The
+                    // long-press firing records a PENDING menu candidate
+                    // and opens a 200ms window — it does NOT start a
+                    // drag. Move > 8dp inside the window -> drag
+                    // (existing S4.4 behaviour, chip appears); still
+                    // held at expiry -> menu; lift before expiry ->
+                    // menu on release.
+                    onDragStart = { offset ->
+                        val hit = hitTestApp(offset)
+                        if (hit == null) {
+                            onLog("DRAG start on empty space — no drag")
+                        } else {
+                            pendingApp = hit.app
+                            pendingSource = hit.source
+                            pendingPane = hit.pane
+                            pendingCell = hit.cell
+                            pendingStartOffset = offset
+                            dragOffset = offset
+                            onLog(
+                                "DRAG long-press pending app=${hit.app.label} source=${hit.source} " +
+                                    "(200ms: move >8dp to drag, hold for menu)",
+                            )
+                            pendingJob?.cancel()
+                            pendingJob = scope.launch {
+                                delay(200)
+                                val app = pendingApp
+                                val src = pendingSource
+                                val pane = pendingPane
+                                val cell = pendingCell
+                                if (app != null && src != null && !dragging) {
+                                    pendingApp = null
+                                    pendingSource = null
+                                    pendingPane = -1
+                                    pendingCell = -1
+                                    openAppMenu(app, src, pane, cell)
+                                }
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val pending = pendingApp
+                        if (pending != null) {
+                            // Finger lifted before the 200ms window
+                            // expired: the menu opens on release.
+                            pendingJob?.cancel()
+                            pendingJob = null
+                            val src = pendingSource ?: "drawer"
+                            val pane = pendingPane
+                            val cell = pendingCell
+                            pendingApp = null
+                            pendingSource = null
+                            pendingPane = -1
+                            pendingCell = -1
+                            openAppMenu(pending, src, pane, cell)
+                        } else {
+                            endDrag()
+                        }
+                    },
                     onDragCancel = {
+                        pendingJob?.cancel()
+                        pendingJob = null
+                        pendingApp = null
+                        pendingSource = null
                         dragging = false
                         dragApp = null
                         onLog("DRAG cancelled — bounce-back")
                     },
                     onDrag = { _, dragAmount ->
                         dragOffset += dragAmount
-                        // S4.4: a drawer drag leaves the drawer only
-                        // once it has MOVED — 24dp from the start
-                        // point. Dismissing here (not at drag start)
-                        // reveals the frozen workspace under the
-                        // finger; the Pocket stays exactly as it was.
-                        if (dragging && dragSource == "drawer" && drawerOpen) {
+                        val pending = pendingApp
+                        if (pending != null) {
+                            val movedDp = (dragOffset - pendingStartOffset).getDistance() / density.density
+                            if (pendingMenuOutcome(movedDp) == PendingMenuOutcome.DRAG) {
+                                val src = pendingSource ?: "drawer"
+                                val pane = pendingPane
+                                val cell = pendingCell
+                                pendingJob?.cancel()
+                                pendingJob = null
+                                pendingApp = null
+                                pendingSource = null
+                                pendingPane = -1
+                                pendingCell = -1
+                                beginDrag(pending, src, pane, cell, dragOffset)
+                            }
+                            // Still pending and under 8dp: keep waiting
+                            // — the 200ms timer (or the lift) opens the menu.
+                        } else if (dragging && dragSource == "drawer" && drawerOpen) {
+                            // S4.4: a drawer drag leaves the drawer only
+                            // once it has MOVED — 24dp from the start
+                            // point. Dismissing here (not at drag start)
+                            // reveals the frozen workspace under the
+                            // finger; the Pocket stays exactly as it was.
                             val moved = (dragOffset - dragStartOffset).getDistance()
                             if (moved > dragDismissThresholdPx) {
                                 drawerOpen = false
@@ -926,6 +1115,14 @@ fun HomeScreen(
                 HorizontalPager(
                     state = pagerState,
                     userScrollEnabled = !dragging,
+                    // S4.5 (issue 6): 40dp of horizontal peek so the
+                    // neighbouring panes show — tilted — at rest. The
+                    // tilt (18°, scale 0.92, alpha 0.75) existed in
+                    // code but was invisible at rest: with no peek only
+                    // the current page was visible and the tilt lived
+                    // only mid-swipe. Angle/cameraDistance unchanged —
+                    // one thing at a time, so Robert judges the peek alone.
+                    contentPadding = PaddingValues(horizontal = 40.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) { page ->
                     val idx = DragEngine.paneIndex(page)
@@ -987,26 +1184,48 @@ fun HomeScreen(
             }
 
             // --- Pocket: sibling ABOVE the dock; workspace shrinks while open.
+            // S4.5 geometry: the Pocket's drawn height is band + 2×sagitta
+            // (92.33 + 24.33 = 116.66dp at full width) but its layout
+            // height in this Column is band + sagitta (92.33dp) — the
+            // glass extends one sagitta below its layout box, overlapping
+            // the dock's transparent top corners, and the Pocket's bottom
+            // arc (band + sagitta offset) lands exactly on the dock's top
+            // arc. The dock is deliberately NOT offset: with a −sagitta
+            // dock offset its apex would sit at band (68dp) and the
+            // sagitta gap would reopen. Total Column height:
+            // 92.33 (Pocket) + 92.33 (dock) = 184.66dp — 2.79dp more than
+            // S4.4's 181.87dp, because the Pocket is now full-width
+            // (411dp chord, sagitta 24.33dp, not 21.54dp).
             if (pocketOpen) {
-                PocketStrip(
-                    pocketItems = pocketItems,
-                    byComponent = byComponent,
-                    iconBitmaps = iconBitmaps,
-                    hazeState = hazeState,
-                    dark = dark,
-                    dockStyle = dockStyle,
-                    dimScrim = dimScrim,
-                    onRegisterPocket = { rect -> register("pocket", DragEngine.TargetKind.POCKET, rect) },
-                    onRegisterItem = { id, rect -> register(id, DragEngine.TargetKind.POCKET, rect) },
-                    onLaunchApp = onLaunchApp,
+                val pocketSagittaDp = arcSagittaDp(
+                    LocalConfiguration.current.screenWidthDp.dp,
+                    RosieTokens.ARC_RADIUS_DP,
                 )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(RosieTokens.DOCK_HEIGHT_DP + pocketSagittaDp),
+                ) {
+                    PocketStrip(
+                        pocketItems = pocketItems,
+                        byComponent = byComponent,
+                        iconBitmaps = iconBitmaps,
+                        hazeState = hazeState,
+                        dark = dark,
+                        dockStyle = dockStyle,
+                        dimScrim = dimScrim,
+                        onRegisterPocket = { rect -> register("pocket", DragEngine.TargetKind.POCKET, rect) },
+                        onRegisterItem = { id, rect -> register(id, DragEngine.TargetKind.POCKET, rect) },
+                        onLaunchApp = onLaunchApp,
+                    )
+                }
             }
 
             // --- Rosie dock: custom Layout, self-measured. The arc
             //     LINE page indicator is drawn ON the dock's top edge
             //     inside RosieDock (D-S29, S4.2) — it is not a separate
-            //     element stacked above the dock any more, so the
-            //     indicator-to-dock gap is 0px by construction.
+            //     element stacked above the dock any more; it is drawn
+            //     from the same arcTopPath as the clip.
             RosieDock(
                 hazeState = hazeState,
                 dark = dark,
@@ -1137,6 +1356,8 @@ fun HomeScreen(
                 appCount = apps.size,
                 iconStats = iconStats,
                 savedPhoneLabel = savedPhoneLabel,
+                tiltOn = !signals.reduceMotion,
+                reduceMotion = signals.reduceMotion,
                 onOpenPhonePicker = {
                     phonePickerOpen = true
                     onLog("PHONE picker opened (diagnostics)")
@@ -1163,6 +1384,10 @@ fun HomeScreen(
                     onLaunchApp(app)
                     onLog("RING launched ${app.label} via $via")
                 },
+                onEditSlot = { index ->
+                    ringPickerSlot = index
+                    onLog("RING slot $index picker opened (long-press on chip)")
+                },
                 onDismiss = { ringOpen = false },
                 onLog = onLog,
             )
@@ -1171,7 +1396,9 @@ fun HomeScreen(
         // --- S4.4 Phone picker sheet (in-window overlay, like the
         //     drawer — no drag handoff to break, so no Dialog needed).
         if (phonePickerOpen) {
-            PhonePickerSheet(
+            AppPickerSheet(
+                title = "Choose phone app",
+                hint = "The Phone button opens the app you choose. Long-press Phone anytime to change it.",
                 candidates = dialerCandidates,
                 iconBitmaps = iconBitmaps,
                 savedComponent = savedPhoneComponent,
@@ -1189,12 +1416,112 @@ fun HomeScreen(
             )
         }
 
+        // --- S4.5 ring slot picker: same sheet, all apps + search.
+        val editingRingSlot = ringPickerSlot
+        if (editingRingSlot != null) {
+            val slotLabel = listOf("Phone", "Messages", "Camera", "Clock").getOrElse(editingRingSlot) { "Ring" }
+            AppPickerSheet(
+                title = "Choose shortcut for $slotLabel",
+                hint = "Tap an app to set this ring shortcut. Reset to default restores the $slotLabel shortcut.",
+                candidates = apps,
+                iconBitmaps = iconBitmaps,
+                savedComponent = ringSlotComponents.getOrNull(editingRingSlot),
+                savedPhoneLabel = ringShortcuts.getOrNull(editingRingSlot)?.app?.label?.toString(),
+                dark = dark,
+                drawerStyle = drawerStyle,
+                hazeState = hazeState,
+                onPick = { app -> onPickRingSlot(editingRingSlot, app) },
+                onResetDefault = { onResetRingSlot(editingRingSlot) },
+                searchable = true,
+                onClose = {
+                    ringPickerSlot = null
+                    onLog("RING slot $editingRingSlot picker closed without choosing")
+                },
+            )
+        }
+
+        // --- S4.5 long-press popup menu (drawer / homescreen / Pocket).
+        val menu = appMenu
+        if (menu != null) {
+            AppMenuSheet(
+                target = menu,
+                dark = dark,
+                drawerStyle = drawerStyle,
+                hazeState = hazeState,
+                isOnHome = homeItems.any { it.componentName == menu.app.component.flattenToString() },
+                isInPocket = pocketItems.any { it.componentName == menu.app.component.flattenToString() },
+                onAddToHome = {
+                    appMenu = null
+                    onLog("MENU ${menu.app.label} chose Add to home (source=${menu.source})")
+                    placeAppOnHome(menu.app)
+                },
+                onAddToPocket = {
+                    appMenu = null
+                    val component = menu.app.component.flattenToString()
+                    if (!canAddToPocket(pocketItems.map { it.componentName }.toSet(), component)) {
+                        onLog("MENU ${menu.app.label} Add to Pocket — already in pocket, no duplicate")
+                    } else {
+                        repository.addToPocket(component, 0L, menu.app.label.toString())
+                        onLog("MENU ${menu.app.label} Add to Pocket (placed)")
+                    }
+                },
+                onRemoveFromHome = {
+                    appMenu = null
+                    repository.removeFromWorkspace(menu.app.component.flattenToString())
+                    onLog("MENU ${menu.app.label} Remove from home")
+                },
+                onMoveToPocket = {
+                    appMenu = null
+                    val component = menu.app.component.flattenToString()
+                    repository.removeFromWorkspace(component)
+                    if (canAddToPocket(pocketItems.map { it.componentName }.toSet(), component)) {
+                        repository.addToPocket(component, 0L, menu.app.label.toString())
+                    }
+                    onLog("MENU ${menu.app.label} Move to Pocket")
+                },
+                onMoveToHome = {
+                    appMenu = null
+                    onLog("MENU ${menu.app.label} chose Move to home (source=${menu.source})")
+                    if (placeAppOnHome(menu.app)) {
+                        repository.removeFromPocket(menu.app.component.flattenToString())
+                    }
+                },
+                onRemoveFromPocket = {
+                    appMenu = null
+                    repository.removeFromPocket(menu.app.component.flattenToString())
+                    onLog("MENU ${menu.app.label} Remove from Pocket")
+                },
+                onRename = {
+                    appMenu = null
+                    renameTarget = menu.app
+                    renameOrigin = if (menu.source == "pocket") "pocket" else "home"
+                    renameText = menu.app.label.toString()
+                    onLog("MENU ${menu.app.label} Rename opened")
+                },
+                onAppInfo = {
+                    appMenu = null
+                    onMenuAppInfo(menu.app)
+                },
+                onUninstall = {
+                    appMenu = null
+                    onMenuUninstall(menu.app)
+                },
+                onClose = {
+                    appMenu = null
+                    onLog("MENU dismissed (tap outside) app=${menu.app.label}")
+                },
+            )
+        }
+
         // --- drag floating chip ---------------------------------------------
+        // S4.5: the chip offset was -28 RAW PIXELS; the chip is 56dp
+        // (147px on the 10a), so it trailed ~45px below-right of the
+        // finger. -28.dp.toPx() centres it on the finger.
         if (dragging && dragApp != null) {
             val app = dragApp!!
             Box(
                 Modifier
-                    .offset { IntOffset(dragOffset.x.roundToInt() - 28, dragOffset.y.roundToInt() - 28) }
+                    .offset { IntOffset((dragOffset.x - with(density) { 28.dp.toPx() }).roundToInt(), (dragOffset.y - with(density) { 28.dp.toPx() }).roundToInt()) }
                     .size(56.dp)
                     .background(RosieTokens.ACCENT, RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center,
@@ -1302,16 +1629,18 @@ private fun RenameDialog(
 }
 
 /**
- * S4.4 Phone picker sheet: lists the dialer-capable apps (system icons
- * + labels) so Robert chooses which app the Phone pill opens. Tapping
- * one launches it AND stores the choice (DataStore). Long-pressing the
- * Phone pill — or the Diagnostics button — re-opens this sheet any
- * time. Zero dialers: the sheet says so and offers a Play Store search
- * for a dialer — never a bare toast.
+ * S4.4 Phone picker sheet, generalised in S4.5 to AppPickerSheet:
+ * the Phone picker is this sheet restricted to dialers (title +
+ * hint + Clear + Play Store search); the ring editor is the same
+ * sheet over all apps with search + a "Reset to default" row. One
+ * sheet, not two — the dialer filter is a parameter (the caller
+ * chooses the candidate list).
  */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
-private fun PhonePickerSheet(
+private fun AppPickerSheet(
+    title: String,
+    hint: String,
     candidates: List<RosieApp>,
     iconBitmaps: Map<String, Bitmap?>,
     savedComponent: String?,
@@ -1320,12 +1649,19 @@ private fun PhonePickerSheet(
     drawerStyle: GlassStyle?,
     hazeState: HazeState,
     onPick: (RosieApp) -> Unit,
-    onClearSaved: () -> Unit,
-    onSearchPlayStore: () -> Unit,
+    onClearSaved: (() -> Unit)? = null,
+    onSearchPlayStore: (() -> Unit)? = null,
+    onResetDefault: (() -> Unit)? = null,
+    searchable: Boolean = false,
     onClose: () -> Unit,
 ) {
     val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
     val hintColor = if (dark) Color(0xFFB9C4CE) else Color(0xFF44505A)
+    var query by remember { mutableStateOf("") }
+    val shownCandidates = remember(candidates, query, searchable) {
+        if (!searchable || query.isBlank()) candidates
+        else candidates.filter { it.label.toString().contains(query, ignoreCase = true) }
+    }
     Box(
         Modifier
             .fillMaxSize()
@@ -1357,12 +1693,22 @@ private fun PhonePickerSheet(
                 .padding(20.dp),
         ) {
             Column {
-                Text("Choose phone app", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = labelColor)
+                Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = labelColor)
                 Text(
-                    "The Phone button opens the app you choose. Long-press Phone anytime to change it.",
+                    hint,
                     fontSize = 12.sp,
                     color = hintColor,
                 )
+                if (searchable) {
+                    Spacer(Modifier.height(8.dp))
+                    TextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Search apps") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 if (savedComponent != null) {
                     Spacer(Modifier.height(8.dp))
                     Row(
@@ -1376,20 +1722,45 @@ private fun PhonePickerSheet(
                             fontWeight = FontWeight.Bold,
                             color = labelColor,
                         )
-                        TextButton(onClick = onClearSaved) { Text("Clear") }
+                        if (onClearSaved != null) {
+                            TextButton(onClick = onClearSaved) { Text("Clear") }
+                        }
+                    }
+                }
+                if (onResetDefault != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Saved slot overrides its default.",
+                            fontSize = 13.sp,
+                            color = labelColor,
+                        )
+                        TextButton(onClick = onResetDefault) { Text("Reset to default") }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                if (candidates.isEmpty()) {
-                    Text(
-                        "No dialer app is installed on this phone.",
-                        fontSize = 14.sp,
-                        color = labelColor,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = onSearchPlayStore) { Text("Search Play Store for a dialer") }
+                if (shownCandidates.isEmpty()) {
+                    if (onSearchPlayStore != null) {
+                        Text(
+                            "No dialer app is installed on this phone.",
+                            fontSize = 14.sp,
+                            color = labelColor,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = onSearchPlayStore) { Text("Search Play Store for a dialer") }
+                    } else {
+                        Text(
+                            "No apps match “$query”.",
+                            fontSize = 14.sp,
+                            color = labelColor,
+                        )
+                    }
                 } else {
-                    for (app in candidates) {
+                    for (app in shownCandidates) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -1435,6 +1806,125 @@ private fun PhonePickerSheet(
 }
 
 /**
+ * S4.5 long-press popup menu: one shared sheet for drawer / homescreen /
+ * Pocket. The option set depends on the source (only actions the
+ * launcher can actually do). Dismisses on tap-outside (scrim), back
+ * (BackHandler in HomeScreen), or after a choice. Every choice is
+ * logged by the caller.
+ */
+@OptIn(ExperimentalHazeApi::class)
+@Composable
+private fun AppMenuSheet(
+    target: AppMenuTarget,
+    dark: Boolean,
+    drawerStyle: GlassStyle?,
+    hazeState: HazeState,
+    isOnHome: Boolean,
+    isInPocket: Boolean,
+    onAddToHome: () -> Unit,
+    onAddToPocket: () -> Unit,
+    onRemoveFromHome: () -> Unit,
+    onMoveToPocket: () -> Unit,
+    onMoveToHome: () -> Unit,
+    onRemoveFromPocket: () -> Unit,
+    onRename: () -> Unit,
+    onAppInfo: () -> Unit,
+    onUninstall: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
+    val hintColor = if (dark) Color(0xFFB9C4CE) else Color(0xFF44505A)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable { onClose() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .then(
+                    if (drawerStyle != null) {
+                        Modifier.hazeGlass(input = HazeInput.Backdrop(hazeState), style = drawerStyle)
+                    } else {
+                        Modifier.background(
+                            if (dark) RosieTokens.FALLBACK_FILL_DARK else RosieTokens.FALLBACK_FILL,
+                        )
+                    },
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { }
+                .padding(20.dp),
+        ) {
+            Column {
+                Text(target.app.label.toString(), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = labelColor)
+                Text(target.app.component.packageName, fontSize = 12.sp, color = hintColor)
+                Spacer(Modifier.height(12.dp))
+                when (target.source) {
+                    "drawer" -> {
+                        MenuRow("Add to home", enabled = !isOnHome, disabledNote = "Already on home", labelColor = labelColor, onClick = onAddToHome)
+                        MenuRow("Add to Pocket", enabled = !isInPocket, disabledNote = "Already in Pocket", labelColor = labelColor, onClick = onAddToPocket)
+                        MenuRow("App info", enabled = true, labelColor = labelColor, onClick = onAppInfo)
+                        MenuRow("Uninstall", enabled = true, labelColor = labelColor, onClick = onUninstall)
+                    }
+                    "workspace" -> {
+                        MenuRow("Remove from home", enabled = true, labelColor = labelColor, onClick = onRemoveFromHome)
+                        MenuRow("Move to Pocket", enabled = true, labelColor = labelColor, onClick = onMoveToPocket)
+                        MenuRow("Rename", enabled = true, labelColor = labelColor, onClick = onRename)
+                        MenuRow("App info", enabled = true, labelColor = labelColor, onClick = onAppInfo)
+                    }
+                    else -> { // pocket
+                        MenuRow("Remove from Pocket", enabled = true, labelColor = labelColor, onClick = onRemoveFromPocket)
+                        MenuRow("Move to home", enabled = true, labelColor = labelColor, onClick = onMoveToHome)
+                        MenuRow("App info", enabled = true, labelColor = labelColor, onClick = onAppInfo)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TextButton(onClick = onClose) { Text("Close") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuRow(
+    text: String,
+    enabled: Boolean,
+    labelColor: Color,
+    onClick: () -> Unit,
+    disabledNote: String? = null,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onClick() }
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (enabled) labelColor else labelColor.copy(alpha = 0.45f),
+        )
+        if (!enabled && disabledNote != null) {
+            Text(disabledNote, fontSize = 12.sp, color = labelColor.copy(alpha = 0.6f))
+        }
+    }
+}
+
+/**
  * Hidden diagnostics screen — for Robert's eye, NOT a settings screen.
  * Shows the current tier, blur radius, tint, Haze flag and every tier
  * signal, the wallpaper switcher, and a force-Tier-3 switch so the
@@ -1469,6 +1959,8 @@ private fun MaterialDiagnostics(
     appCount: Int,
     iconStats: String,
     savedPhoneLabel: String?,
+    tiltOn: Boolean,
+    reduceMotion: Boolean,
     onOpenPhonePicker: () -> Unit,
     onCheckSlots: () -> Unit,
     onExportBackup: () -> Unit,
@@ -1520,6 +2012,8 @@ private fun MaterialDiagnostics(
                 color = labelColor,
             )
             Text("Dialog blur: ${DIALOG_BLUR_RADIUS_PX}px (Window.setBackgroundBlurRadius)", fontSize = 13.sp, color = labelColor)
+            // S4.5 (issue 6): tilt state on the face of Diagnostics.
+            Text("3D tilt: ${if (tiltOn) "on" else "off"} (reduceMotion=$reduceMotion) — 40dp peek, 18°", fontSize = 13.sp, color = labelColor)
             Spacer(Modifier.height(8.dp))
             Text("Signals: ${signals.describe()}", fontSize = 13.sp, color = labelColor)
             Text(
@@ -1559,7 +2053,7 @@ private fun MaterialDiagnostics(
             )
             Spacer(Modifier.height(12.dp))
             // --- Launcher state (moved here from the drawer footer, S4.2) ---
-            Text("Rosie — 0.1.0-s4.4", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
+            Text("Rosie — 0.1.0-s4.5", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
             Text("Home role held: ${homeRoleHeld?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
             Text("Preferred Home: ${preferredHome?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
             Text("Apps listed: $appCount (profiles: $profilesSeen, private-space hidden: $privateAppsHidden)", fontSize = 13.sp, color = labelColor)
@@ -1719,11 +2213,18 @@ private fun WorkspacePane(
 
 /** The Dock Pocket: second dock ABOVE the main dock, same height, empty by default.
  *
- * S4.2 geometry (audit R2): the Pocket is an ARC BAND — top edge and
- * bottom edge are the same 880dp circle, 68dp apart (RosieArcBandShape).
- * Its bottom edge IS the dock's top edge (same circle, apexes touching),
- * so it nests onto the dock with zero gap at every x. Total height =
- * 68dp + the sagitta over its 387dp chord (~21.5dp) = ~90dp.
+ * S4.5 geometry (S4.4 diagnosis, pinned arithmetic): the Pocket is an
+ * ARC BAND whose bottom edge is the SAME 880dp circle as the dock's top
+ * edge, shifted down by bandPx + sagitta (RosieArcBandShape) — so its
+ * bottom arc lands exactly on the dock's top arc at every x. The
+ * Pocket is FULL-WIDTH now (411dp chord, same as the dock — the 12dp
+ * side inset from S4.2 was a builder choice, never Robert-approved,
+ * and it left the Pocket's ends floating in grass). Its drawn height
+ * is bandPx + 2 × sagitta (116.66dp); the call site wraps it at
+ * bandPx + sagitta (92.33dp), so the glass extends one sagitta below
+ * its layout box over the dock's transparent top corners. The shared-
+ * coordinate test (ArcGeometryTest, S4.5) asserts the two arcs
+ * coincide; the device frame is the real proof.
  */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
@@ -1741,17 +2242,22 @@ private fun PocketStrip(
 ) {
     val density = LocalDensity.current
     val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
-    // Pocket chord = screen width less its 12dp side padding; the
-    // sagitta (and therefore the height) is derived from that chord.
-    val chordDp = LocalConfiguration.current.screenWidthDp.dp - 24.dp
+    // Pocket chord = the full screen width, same as the dock (S4.5 —
+    // no 12dp side inset any more); the sagitta (and therefore the
+    // height) is derived from that chord.
+    val chordDp = LocalConfiguration.current.screenWidthDp.dp
     val sagittaDp = arcSagittaDp(chordDp, RosieTokens.ARC_RADIUS_DP)
     val radiusPx = with(density) { RosieTokens.ARC_RADIUS_DP.toPx() }
     val bandPx = with(density) { RosieTokens.DOCK_HEIGHT_DP.toPx() }
     Box(
         Modifier
             .fillMaxWidth()
-            .height(RosieTokens.DOCK_HEIGHT_DP + sagittaDp)
-            .padding(horizontal = 12.dp)
+            // requiredHeight, not height: this Box is wrapped by the
+            // call site at band + sagitta, and the drawn band
+            // (band + 2×sagitta) must overflow one sagitta below that
+            // layout box. A plain height() would be clamped to the
+            // wrapper's max constraints; requiredHeight is not.
+            .requiredHeight(RosieTokens.DOCK_HEIGHT_DP + sagittaDp * 2)
             .clip(RosieArcBandShape(radiusPx, bandPx))
             // Bright-content dimming: a 35% black scrim UNDER the glass
             // when the wallpaper behind the dock is bright (S0 P7).
@@ -1856,11 +2362,10 @@ private fun PocketStrip(
  * — inconsistent). No new colour is invented: white + black scrim.
  *
  * Arc LINE page indicator (D-S29): drawn ON the dock's top edge by the
- * Canvas below — same circle as the clip (arcTopPath), so the gap is
- * 0px by construction; HIDDEN while the Pocket is open. Indication
- * only, never a scrubber. The rim highlight is also drawn here by
- * hand (Haze's refraction band follows a rounded rect, not the arc —
- * RosieMaterial.kt).
+ * Canvas below — same circle as the clip (arcTopPath); HIDDEN while the
+ * Pocket is open. Indication only, never a scrubber. The rim highlight
+ * is also drawn here by hand (Haze's refraction band follows a rounded
+ * rect, not the arc — RosieMaterial.kt).
  */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
@@ -1931,11 +2436,14 @@ private fun RosieDock(
                 translate(left = 0f, top = 3.dp.toPx()) {
                     drawPath(arc, color = Color.White.copy(alpha = 0.35f), style = Stroke(width = 1.dp.toPx()))
                 }
-                // Indicator line ON the edge: same circle as the clip.
-                drawPath(arc, color = RosieTokens.ACCENT, style = Stroke(width = 2.dp.toPx()))
+                // S4.5 (issue 5): the indicator is NOT blue any more.
+                // Line + dot wear the dock's own glass tints, slightly
+                // darker in light mode / lighter in dark mode.
+                val indicatorColor = if (dark) RosieTokens.INDICATOR_DARK else RosieTokens.INDICATOR_LIGHT
+                drawPath(arc, color = indicatorColor, style = Stroke(width = 2.dp.toPx()))
                 val t = paneIndex / 6f
                 val tick = arcPointAt(size.width, radiusPx, t)
-                drawCircle(color = RosieTokens.ACCENT, radius = 5.dp.toPx(), center = tick)
+                drawCircle(color = indicatorColor, radius = 5.dp.toPx(), center = tick)
             }
         }
         // Slots sit at the bottom of the band (below the arch rise).
@@ -2129,7 +2637,7 @@ private fun DrawerOverlay(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "Long-press an app and drag it onto a homescreen cell — the drawer stays open until the drag leaves it, the Pocket never opens on its own, and the workspace never moves while you drag.",
+                "Long-press an app for options (Add to home / Add to Pocket) — or hold, then drag it onto a homescreen cell. The drawer stays open until the drag leaves it, the Pocket never opens on its own, and the workspace never moves while you drag.",
                 fontSize = 12.sp,
                 color = hintColor,
             )

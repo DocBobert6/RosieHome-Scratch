@@ -213,10 +213,13 @@ fun arcTopAngles(chordPx: Float, radiusPx: Float): Pair<Float, Float> {
  * Path of the dock's top edge: the true 880dp-radius circle over the
  * full width, apex at y=0, ends at y=sagitta. The indicator line, the
  * dock clip, and the Pocket's bottom edge are ALL drawn from this one
- * function — the indicator-to-dock gap and the pocket-to-dock gap are
- * therefore 0px by construction, not by two numbers agreeing.
- * (ArcGeometryTest pins the numbers: 411dp chord -> 24.33dp sagitta,
- * 387dp chord -> 21.54dp.)
+ * function. Whether the Pocket's bottom edge actually meets the dock's
+ * top edge in the laid-out Column is pinned by
+ * ArcGeometryTest.pocketBottomMeetsDockTopInSharedCoords (S4.5) — the
+ * S4.2/S4.4 "0px by construction" claims were wrong twice because the
+ * construction encoded the wrong offset, and no test modelled the
+ * shared coordinates. The device frame is the real proof.
+ * (ArcGeometryTest pins the numbers: 411dp chord -> 24.33dp sagitta.)
  */
 fun arcTopPath(size: androidx.compose.ui.geometry.Size, radiusPx: Float): Path {
     val sagitta = arcSagittaPx(size.width, radiusPx)
@@ -279,11 +282,21 @@ class RosieArcShape(private val radiusPx: Float) : Shape {
 
 /**
  * The Pocket as an arc BAND (S4.2, audit R2): top edge AND bottom edge
- * are the same 880dp circle, [bandPx] apart — a band of constant
- * vertical thickness following the arc. The bottom edge is the SAME
- * circle as the dock's top edge (same radius, same centre x, apexes
- * touching), so the Pocket nests onto the dock with zero gap at every
- * x, not just at the centre. Total height = bandPx + sagitta(chord).
+ * are the same 880dp circle. S4.5 (S4.4 diagnosis, pinned arithmetic):
+ * the bottom circle is shifted down by bandPx + sagitta — NOT by
+ * bandPx (68dp), which was the bug: with a bandPx shift the bottom
+ * apex sat at pocketTop + 68dp while the dock's top apex sat at
+ * pocketTop + 89.54dp, a full sagitta of grass at every x. With the
+ * bandPx + sagitta shift the bottom apex lands on the dock's top apex
+ * (the Pocket's layout height in the Column is bandPx + sagitta and
+ * the dock is NOT offset — see HomeScreen PocketStrip call site; an
+ * offset of −sagitta on the dock would put its apex at bandPx and
+ * re-open exactly the same sagitta gap, so there is deliberately no
+ * dock offset). The band's drawn height is therefore
+ * bandPx + 2 × sagitta: the Pocket's glass extends sagitta below its
+ * layout box, overlapping the dock's transparent top corners. The
+ * shared-coordinate test (ArcGeometryTest, S4.5) asserts the two arcs
+ * coincide; the device frame is the real proof.
  */
 class RosieArcBandShape(private val radiusPx: Float, private val bandPx: Float) : Shape {
     override fun createOutline(
@@ -292,10 +305,11 @@ class RosieArcBandShape(private val radiusPx: Float, private val bandPx: Float) 
         density: Density,
     ): Outline {
         val sagitta = arcSagittaPx(size.width, radiusPx)
-        // Bottom edge: the same circle shifted down by bandPx — its
-        // centre is at (w/2, bandPx + R), so from the right end back to
-        // the left end the sweep is negative (counter-clockwise through
-        // the top of that circle, i.e. through y=bandPx at the centre).
+        // Bottom edge: the same circle shifted down by bandPx + sagitta
+        // — its centre is at (w/2, bandPx + sagitta + R), so from the
+        // right end back to the left end the sweep is negative
+        // (counter-clockwise through the top of that circle, i.e.
+        // through y=bandPx + sagitta at the centre).
         val bottomStart = Math.toDegrees(
             kotlin.math.atan2((sagitta - radiusPx).toDouble(), (size.width / 2f).toDouble()),
         ).toFloat().let { if (it < 0f) it + 360f else it }
@@ -303,11 +317,11 @@ class RosieArcBandShape(private val radiusPx: Float, private val bandPx: Float) 
             kotlin.math.atan2((sagitta - radiusPx).toDouble(), (-size.width / 2f).toDouble()),
         ).toFloat().let { if (it < 0f) it + 360f else it }
         val path = arcTopPath(size, radiusPx).apply {
-            lineTo(size.width, bandPx + sagitta)
+            lineTo(size.width, bandPx + 2f * sagitta)
             arcTo(
                 rect = androidx.compose.ui.geometry.Rect(
-                    size.width / 2f - radiusPx, bandPx,
-                    size.width / 2f + radiusPx, bandPx + 2f * radiusPx,
+                    size.width / 2f - radiusPx, bandPx + sagitta,
+                    size.width / 2f + radiusPx, bandPx + sagitta + 2f * radiusPx,
                 ),
                 startAngleDegrees = bottomStart,
                 sweepAngleDegrees = bottomEnd - bottomStart,
@@ -318,6 +332,28 @@ class RosieArcBandShape(private val radiusPx: Float, private val bandPx: Float) 
         return Outline.Generic(path)
     }
 }
+
+/**
+ * S4.5 shared-coordinate helpers for the Pocket/dock gate. Both take
+ * x as the offset from the chord centre, in px.
+ *
+ * pocketBottomArcYPx: y of the Pocket's bottom edge in Pocket-local
+ * coords (Pocket top = 0). The bottom arc's apex sits at
+ * bandPx + sagitta, and it drops by arcDropPx(x) away from the centre.
+ *
+ * dockTopArcYPx: y of the dock's top edge in the SAME shared coords,
+ * given [dockTopYPx] = the dock box's top in those coords. In the
+ * S4.5 layout the Pocket's layout height is bandPx + sagitta and the
+ * dock follows it with no offset, so dockTopYPx = bandPx + sagitta
+ * and the two functions must agree at every x — that is the test.
+ */
+fun pocketBottomArcYPx(xFromCentrePx: Float, chordPx: Float, radiusPx: Float, bandPx: Float): Float {
+    val sagitta = arcSagittaPx(chordPx, radiusPx)
+    return bandPx + sagitta + arcDropPx(xFromCentrePx, radiusPx)
+}
+
+fun dockTopArcYPx(xFromCentrePx: Float, radiusPx: Float, dockTopYPx: Float): Float =
+    dockTopYPx + arcDropPx(xFromCentrePx, radiusPx)
 
 /**
  * S4.4 — the Haze glass shape for the dock AND the Pocket. It MUST be a

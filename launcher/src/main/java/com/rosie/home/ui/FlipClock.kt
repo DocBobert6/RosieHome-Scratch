@@ -427,6 +427,7 @@ fun RingOverlay(
     shortcuts: List<RingShortcut>,
     iconBitmaps: Map<String, android.graphics.Bitmap?>,
     onLaunch: (RosieApp, String) -> Unit,
+    onEditSlot: (Int) -> Unit,
     onDismiss: () -> Unit,
     onLog: (String) -> Unit,
 ) {
@@ -438,11 +439,9 @@ fun RingOverlay(
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // S4.4: one short line. The two-line onboarding copy
-            // ("Cosmetic only — no lockscreen…") is deleted — the ring
-            // is a hidden Easter egg for Robert, who already knows it.
+            // S4.5: one line, updated — long-press a shortcut to change it.
             Text(
-                "Ring — drag a shortcut toward the centre to open it",
+                "Drag a shortcut to the centre to open it · Long-press a shortcut to change it",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
@@ -480,6 +479,11 @@ fun RingOverlay(
                         baseOffsetDp = base,
                         iconBitmap = shortcut.app?.let { iconBitmaps[it.component.flattenToString()] },
                         onLaunch = onLaunch,
+                        // S4.5: long-press a chip (same 650ms hold as
+                        // the clock) opens the picker for that slot —
+                        // including a greyed-out uninstalled slot, so
+                        // it is never stuck.
+                        onLongPress = { onEditSlot(index) },
                         onLog = onLog,
                     )
                 }
@@ -503,6 +507,7 @@ private fun RingChip(
     baseOffsetDp: Offset,
     iconBitmap: android.graphics.Bitmap?,
     onLaunch: (RosieApp, String) -> Unit,
+    onLongPress: (() -> Unit)? = null,
     onLog: (String) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -519,6 +524,20 @@ private fun RingChip(
                 )
             }
             .size(56.dp)
+            // S4.5: 650ms hold opens the slot picker. pressHold's tap
+            // is a no-op here — the tap gesture below owns taps — so a
+            // quick tap never double-fires, and a 650ms hold fires the
+            // picker (detectTapGestures will not fire onTap after its
+            // own long-press timeout has passed).
+            .pressHold(
+                holdMs = RosieTokens.RING_HOLD_MS,
+                moveThresholdPx = with(density) { 24.dp.toPx() },
+                onTap = { },
+                onLongPress = {
+                    onLog("RING ${shortcut.label} long-press — opening slot picker")
+                    onLongPress?.invoke()
+                },
+            )
             .pointerInput(shortcut.label) {
                 detectTapGestures(
                     onTap = {

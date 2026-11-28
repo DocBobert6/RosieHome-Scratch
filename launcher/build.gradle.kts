@@ -26,8 +26,8 @@ android {
         applicationId = "com.rosie.home"
         minSdk = 31
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.1.0-s4.4"
+        versionCode = 9
+        versionName = "0.1.0-s4.5"
     }
 
     buildTypes {

@@ -36,6 +36,16 @@ object Prefs {
      * without this, a 0-insert seed (S4.1) stamps the schema version and the
      * starter set can never appear on that device again. */
     val KEY_SEED_INSERTED_COUNT = intPreferencesKey("layout_seed_inserted_count")
+    /** S4.5 ring slots: flattened "package/class" per slot, or absent
+     * (= use the slot's default resolver). Slot 0 defaults to the saved
+     * Phone choice (or first dialer); 1–3 default to Messages / Camera /
+     * Clock. A saved slot is INDEPENDENT of the Phone pill choice
+     * (KEY_PHONE_APP_COMPONENT) once set — changing slot 0 never changes
+     * what the Phone pill opens. */
+    val KEY_RING_SLOT_0 = stringPreferencesKey("ring_slot_0")
+    val KEY_RING_SLOT_1 = stringPreferencesKey("ring_slot_1")
+    val KEY_RING_SLOT_2 = stringPreferencesKey("ring_slot_2")
+    val KEY_RING_SLOT_3 = stringPreferencesKey("ring_slot_3")
 
     suspend fun seedSchemaVersion(context: Context): Int =
         context.rosieDataStore.data.map { it[KEY_LAYOUT_SEED_SCHEMA_VERSION] ?: 0 }.first()
@@ -87,5 +97,23 @@ object Prefs {
 
     suspend fun setSeedInsertedCount(context: Context, count: Int) {
         context.rosieDataStore.edit { it[KEY_SEED_INSERTED_COUNT] = count }
+    }
+
+    private fun ringSlotKey(index: Int) = when (index) {
+        0 -> KEY_RING_SLOT_0
+        1 -> KEY_RING_SLOT_1
+        2 -> KEY_RING_SLOT_2
+        else -> KEY_RING_SLOT_3
+    }
+
+    /** S4.5: saved ring-slot component ("package/class"), or null = default. */
+    suspend fun ringSlot(context: Context, index: Int): String? =
+        context.rosieDataStore.data.map { it[ringSlotKey(index)] }.first()
+
+    suspend fun setRingSlot(context: Context, index: Int, component: String?) {
+        context.rosieDataStore.edit {
+            if (component == null) it.remove(ringSlotKey(index))
+            else it[ringSlotKey(index)] = component
+        }
     }
 }

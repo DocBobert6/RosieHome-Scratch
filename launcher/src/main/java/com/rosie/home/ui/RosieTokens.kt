@@ -18,8 +18,9 @@ import androidx.compose.ui.unit.dp
  * so the dock is 68 + ~24 = ~92dp tall at the centre, ~10% of the
  * 923dp screen, and holds the full 68dp bar at the edges — a BAR with
  * a shallow arc on its top edge only, NOT a lens, NOT a capsule, NOT
- * thin pointed tips. The Pocket's 387dp chord gives ~21.5dp of rise,
- * so the Pocket is ~90dp tall. The S4.2 token (240dp as a circle
+ * thin pointed tips. The Pocket's 411dp chord (full-width, S4.5 — the
+ * 12dp inset is gone) gives the same ~24.33dp of rise, so the Pocket
+ * is ~92dp tall at its layout height. The S4.2 token (240dp as a circle
  * radius) was the bug: it gave 116dp of rise and a 188dp-tall dome
  * (S4_2_DOCK_MEASUREMENT.md). Accent #1b83c4 is for glyphs/highlights
  * only — NEVER the Phone pill fill (D-S30).
@@ -44,6 +45,10 @@ object RosieTokens {
     // RADIUS gave 116dp of rise (S4.2). 880dp as a radius gives ~24dp
     // of rise over the 411dp dock chord (S4.3, option A).
     val ACCENT = Color(0xFF1B83C4)
+    /** S4.5 indicator: PEARL darkened ~10% (light) / FLINT lightened (dark).
+     * The arc line + current-pane dot wear these, never ACCENT. */
+    val INDICATOR_LIGHT = Color(0xFFDCDEE1)
+    val INDICATOR_DARK = Color(0xFF242424)
     val PEARL = Color(0xFFF4F7FA)
 
     /** Dark Rosie (Flint, D-S9): dead neutral rgb(22,22,22). Blacks allowed in dark only. */
