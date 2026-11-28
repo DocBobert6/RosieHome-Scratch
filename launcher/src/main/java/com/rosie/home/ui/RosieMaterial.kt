@@ -104,7 +104,9 @@ fun readMaterialSignals(context: Context): MaterialSignals {
         false
     }
     val noWinBlur = try {
-        Settings.Global.getInt(resolver, Settings.Global.DISABLE_WINDOW_BLURS, 0) == 1
+        // Hidden API (no public Settings.Global constant) — the stable
+        // AOSP key for the developer "Disable window blurs" option.
+        Settings.Global.getInt(resolver, "disable_window_blurs", 0) == 1
     } catch (e: Exception) {
         false
     }
@@ -127,8 +129,10 @@ fun readMaterialSignals(context: Context): MaterialSignals {
         false
     }
     val highContrast = try {
+        // Hidden API (no public Settings.Secure constant) — the stable
+        // AOSP key for the "High contrast text" accessibility setting.
         Settings.Secure.getInt(
-            resolver, Settings.Secure.ACCESSIBILITY_HIGH_TEXT_CONTRAST_ENABLED, 0,
+            resolver, "accessibility_high_text_contrast_enabled", 0,
         ) == 1
     } catch (e: Exception) {
         false
