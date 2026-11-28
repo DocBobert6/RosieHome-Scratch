@@ -1,5 +1,11 @@
 # Rosie Home — Wallpaper-Blur Experiment App
 
+> **S0 SPIKE (2026-11-28):** the de-risking spike lives in the `:spike`
+> module (`spike/README.md`, package `com.rosie.home.spike`, version
+> `0.1.0-s0`) — one APK with all probes P1–P7. The experiment app below
+> (`:app`) is unchanged. Build log: `~/workspace/rosie-home/scratch/S0_BUILD_LOG.md`.
+> Decision record: `~/workspace/rosie-home/scratch/S0_DECISION_RECORD.md`.
+
 One-day pre-spike for the Rosie Home scratch build (Blocker 1). Settles on
 the real Pixel 10a whether the signature Rosie material — one frosted Haze
 2.1 glass dock over the wallpaper — can exist at all, and if not, which
