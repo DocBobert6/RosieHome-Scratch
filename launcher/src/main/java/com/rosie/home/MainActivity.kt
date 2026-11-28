@@ -11,6 +11,10 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
@@ -177,6 +181,18 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            // S4.2: the M3 primary is Rosie blue #1b83c4 (D-S6) in both
+            // themes — the baseline M3 purple leaked into "Set as Home"
+            // and the search underline because no colorScheme was ever
+            // set (the app ran on M3 defaults). Only primary is
+            // overridden; the rest stays baseline M3.
+            MaterialTheme(
+                colorScheme = if (isSystemInDarkTheme()) {
+                    darkColorScheme(primary = RosieTokens.ACCENT)
+                } else {
+                    lightColorScheme(primary = RosieTokens.ACCENT)
+                },
+            ) {
             HomeScreen(
                 apps = apps,
                 homeRoleHeld = homeRoleHeld,
@@ -220,6 +236,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onLog = { logEvent(it) },
             )
+            }
         }
     }
 
@@ -247,6 +264,12 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.Main) {
                 apps.clear()
                 apps.addAll(loaded)
+                // S4.2: the drawer status line said "Starting…" forever
+                // because nothing ever set it after load. It now reads
+                // "Ready" once the model is loaded — but only from the
+                // initial state, so a later backup/crash message is
+                // never clobbered by a package-change reload.
+                if (statusLine == "Starting…") statusLine = "Ready"
             }
             logEvent("APPS loaded ${loaded.size} (profiles=${appModel.profilesSeen}, private hidden=${appModel.privateAppsHidden}) — $reason")
         }

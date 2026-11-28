@@ -7,6 +7,43 @@
          disagreeing with fresh prefs was a Stage 2 failure mode).
          No network, no wallpaper-read, no MANAGE_EXTERNAL_STORAGE. -->
 
+    <!-- S4.2 package visibility (the S4.1 device-audit blocker R1):
+         since Android 11 (API 30), LauncherApps.getActivityList and
+         PackageManager.resolveActivity silently return almost nothing
+         unless the manifest declares <queries>. Without this the drawer
+         listed 3 apps, the starter set seeded 0/4, the Phone pill
+         toasted, and the ring resolved nothing. Narrow <queries> form —
+         NO QUERY_ALL_PACKAGES (Play-safe). Both "sms:" (FlipClock ring
+         resolver) and "smsto:" (Backup starter-set resolver) are
+         declared because the two code paths use different schemes. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="sms" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="smsto" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SHOW_ALARMS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_WEATHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".crash.RosieApp"
         android:allowBackup="false"

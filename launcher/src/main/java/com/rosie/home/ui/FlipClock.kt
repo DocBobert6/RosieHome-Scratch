@@ -207,7 +207,7 @@ private fun FlapDigit(char: Char, digitColor: Color, dark: Boolean) {
     }
     Box(
         Modifier
-            .size(52.dp, 76.dp)
+            .size(52.dp, 88.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (dark) Color(0xFF232323) else Color.White),
         contentAlignment = Alignment.Center,
@@ -356,13 +356,9 @@ fun FlipClockHero(
                     )
                 }
             }
-            Text(
-                "Long-press the clock for the ring · tap for the Clock app",
-                fontSize = 10.sp,
-                color = hintColor,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 6.dp),
-            )
+            // (S4.2: the "Long-press the clock for the ring · tap for
+            // the Clock app" hint text is deleted from the product hero
+            // — onboarding copy does not belong in the hero.)
 
             // --- weather strip: DEMO data, tap -> weather app. ------------
             Box(
@@ -496,6 +492,15 @@ fun RingOverlay(
     }
 }
 
+/** Two-letter ring fallback label — Camera "Ca" vs Clock "Cl" must never collide. */
+fun ringFallbackLabel(label: String): String = when (label) {
+    "Phone" -> "Ph"
+    "Messages" -> "Me"
+    "Camera" -> "Ca"
+    "Clock" -> "Cl"
+    else -> label.take(2).uppercase()
+}
+
 @Composable
 private fun RingChip(
     shortcut: RingShortcut,
@@ -537,15 +542,27 @@ private fun RingChip(
                     onDragEnd = {
                         // Dragged toward the centre if the chip is now
                         // at least 40dp closer to the centre than it
-                        // started. Anything less snaps back.
+                        // started. Anything less snaps back. The log
+                        // names the REAL reason (S4.2 — the S4.1 log
+                        // blamed distance when the app was null: the
+                        // Messages drag cleared 40dp at 62dp and still
+                        // snapped back because app == null).
                         val finalDistance = (basePx + dragOffset).getDistance()
                         val movedInwardDp = (baseDistance - finalDistance) / density.density
                         val app = shortcut.app
                         if (movedInwardDp > 40f && app != null) {
                             onLog("RING ${shortcut.label} opened via drag (inward ${movedInwardDp.roundToInt()}dp)")
                             onLaunch(app, "drag")
+                        } else if (movedInwardDp > 40f) {
+                            onLog(
+                                "RING ${shortcut.label} drag ended inward ${movedInwardDp.roundToInt()}dp — " +
+                                    "CLEARED the 40dp threshold but app == null (not installed/resolvable), snapped back",
+                            )
                         } else {
-                            onLog("RING ${shortcut.label} drag ended inward ${movedInwardDp.roundToInt()}dp — under 40dp, snapped back")
+                            onLog(
+                                "RING ${shortcut.label} drag ended inward ${movedInwardDp.roundToInt()}dp — " +
+                                    "under 40dp, snapped back (app=${if (app == null) "null" else "resolved"})",
+                            )
                         }
                         dragOffset = Offset.Zero
                     },
@@ -572,10 +589,15 @@ private fun RingChip(
                         modifier = Modifier.size(40.dp),
                     )
                 } else {
+                    // Letter fallback (S4.2): two letters, so Camera
+                    // ("Ca") and Clock ("Cl") are never two identical
+                    // "C" chips the way the S4.1 single-letter fallback
+                    // made them. Icons are the normal case once the
+                    // <queries> fix lets them load.
                     Text(
-                        shortcut.label.take(1),
+                        ringFallbackLabel(shortcut.label),
                         color = Color.White,
-                        fontSize = 22.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }

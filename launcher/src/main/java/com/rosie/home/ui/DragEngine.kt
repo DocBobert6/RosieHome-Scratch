@@ -39,13 +39,4 @@ object DragEngine {
 
     /** Pager wrap index: page -> pane index 0..6 (centre Home = 3). */
     fun paneIndex(page: Int): Int = ((page % RosieTokens.PANE_COUNT) + RosieTokens.PANE_COUNT) % RosieTokens.PANE_COUNT
-
-    /** Point on a quadratic bezier (p0, control, p2) at t — the arc tick. */
-    fun bezierPoint(p0: Offset, control: Offset, p2: Offset, t: Float): Offset {
-        val u = 1f - t
-        return Offset(
-            u * u * p0.x + 2f * u * t * control.x + t * t * p2.x,
-            u * u * p0.y + 2f * u * t * control.y + t * t * p2.y,
-        )
-    }
 }

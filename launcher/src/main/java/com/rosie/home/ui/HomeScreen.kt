@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -33,6 +35,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,7 +57,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -69,6 +71,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -106,8 +109,9 @@ import kotlin.math.roundToInt
  * - Workspace grid per pane (4×4, S1 Room layout; starter set on the
  *   centre pane's bottom row, cells 12–15).
  * - Rosie dock as a self-measuring Compose custom Layout: bar =
- *   icon + 2×6dp (68dp), flush-bottom arc band (radius 240dp /
- *   sagitta 16dp), three fixed chrome slots with non-overlapping rects
+ *   icon + 2×6dp (68dp), flush-bottom arc band (true 240dp-radius
+ *   circle, sagitta derived from the chord — ~116dp full-width, S4.2),
+ *   three fixed chrome slots with non-overlapping rects
  *   (All Apps left / Phone pill centre / Pocket right).
  * - Arc LINE page indicator FLUSH with the top of the dock (zero gap,
  *   EXACT SAME curve as the dock's arched top edge), HIDDEN while the
@@ -192,8 +196,22 @@ fun HomeScreen(
     val pocketItems = remember(layoutItems) { layoutItems.filter { it.location == "pocket" }.sortedBy { it.orderIndex } }
     val byComponent = remember(apps) { apps.associateBy { it.component.flattenToString() } }
     val densityDpi = context.resources.displayMetrics.densityDpi
+    // S4.2: icon load failures are logged, not silently letter-tiled.
+    // iconFor logs the getIcon step (AppModel); the toBitmap step logs
+    // here — the S4.1 audit could not pin which step failed because
+    // neither logged anything.
     val iconBitmaps = remember(apps, densityDpi) {
-        apps.associate { it.component.flattenToString() to appModel.iconFor(it, densityDpi)?.toBitmap() }
+        apps.associate { app ->
+            app.component.flattenToString() to try {
+                appModel.iconFor(app, densityDpi)?.toBitmap()
+            } catch (e: Exception) {
+                android.util.Log.d(
+                    "RosieIcons",
+                    "toBitmap FAILED ${app.label} (${app.component.flattenToString()}): ${e.javaClass.simpleName}",
+                )
+                null
+            }
+        }
     }
 
     // Unplaced home items (cell == -1: S1 DB rows / v1 backup restores)
@@ -344,7 +362,8 @@ fun HomeScreen(
     val dockStyle = remember(dark, tier) {
         rosieGlassStyle(dark, tier, RoundedCornerShape(50))
     }
-    val pillStyle = remember(dark, tier) { rosiePillStyle(dark, tier) }
+    // (S4.2: no pillStyle any more — the Phone pill has no separate
+    // capsule; it is white handset + white "Phone" on the dock glass.)
     val drawerStyle = remember(dark, tier) { rosieDrawerStyle(dark, tier) }
     // S4 clock tile: same glass family, 24dp tile radius (S0 P7).
     val clockStyle = remember(dark, tier) {
@@ -705,7 +724,18 @@ fun HomeScreen(
             )
         }
 
-        Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                // S4.2 (audit R8 + gesture-bar overlap): the content
+                // starts BELOW the status bar and the dock sits ABOVE
+                // the navigation/gesture bar. The wallpaper behind
+                // keeps drawing edge-to-edge (it is a sibling Box with
+                // no insets). Hero top lands at status-bar + the
+                // pane's 8dp — ~y100px on the 10a, vs y25px before.
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
             // --- onboarding (first run) ----------------------------------
             if (!onboardingDone) {
                 Box(
@@ -793,7 +823,17 @@ fun HomeScreen(
                                         dimScrim = dimScrim,
                                         onOpenClock = { openClockApp() },
                                         onOpenWeather = { openWeatherApp() },
-                                        onRingOpen = { ringOpen = true },
+                                        // S4.2: the ring closes the
+                                        // Pocket when it opens (audit
+                                        // item 15 — no more ring over an
+                                        // open Pocket).
+                                        onRingOpen = {
+                                            if (pocketOpen) {
+                                                pocketOpen = false
+                                                onLog("RING opened — pocket closed")
+                                            }
+                                            ringOpen = true
+                                        },
                                         onLog = onLog,
                                     )
                                 }
@@ -852,20 +892,19 @@ fun HomeScreen(
                 )
             }
 
-            // --- Arc-line indicator: FLUSH with the top of the dock, same
-            //     curve, zero gap; HIDDEN while the Pocket is open (D-S29).
-            if (!pocketOpen) {
-                ArcIndicator(paneIndex = DragEngine.paneIndex(pagerState.currentPage))
-            }
-
-            // --- Rosie dock: custom Layout, self-measured ------------------
+            // --- Rosie dock: custom Layout, self-measured. The arc
+            //     LINE page indicator is drawn ON the dock's top edge
+            //     inside RosieDock (D-S29, S4.2) — it is not a separate
+            //     element stacked above the dock any more, so the
+            //     indicator-to-dock gap is 0px by construction.
             RosieDock(
                 phoneApp = phoneApp,
                 hazeState = hazeState,
                 dark = dark,
                 dockStyle = dockStyle,
-                pillStyle = pillStyle,
                 dimScrim = dimScrim,
+                showIndicator = !pocketOpen,
+                paneIndex = DragEngine.paneIndex(pagerState.currentPage),
                 onOpenDrawer = {
                     drawerOpen = true
                     onLog("DRAWER opened from dock")
@@ -905,26 +944,17 @@ fun HomeScreen(
                 },
                 clockVisible = clockVisible,
                 onClockVisibleChange = onClockVisibleChange,
-                homeRoleHeld = homeRoleHeld,
-                preferredHome = preferredHome,
-                statusLine = statusLine,
-                eventLog = eventLog,
-                seedLog = seedLog,
-                privateAppsHidden = privateAppsHidden,
-                profilesSeen = profilesSeen,
-                hasCrash = hasCrash,
-                seedRan = seedRan,
-                appCount = apps.size,
                 onRequestHomeRole = onRequestHomeRole,
                 onOpenHomeSettings = onOpenHomeSettings,
-                onExportBackup = onExportBackup,
-                onImportBackup = onImportBackup,
-                onExportCrash = onExportCrash,
             )
         }
 
-        // --- hidden Material diagnostics screen (for Robert's eye, not a
-        //     settings screen): current tier, blur radius, tint, Haze flag.
+        // --- hidden diagnostics screen (for Robert's eye, not a
+        //     settings screen): current tier, blur radius, tint, Haze
+        //     flag — and, since S4.2, everything that used to be the
+        //     drawer footer (Home-role lines, app count, seed status,
+        //     status line, backup/crash export, slot check, log dump).
+        //     The product drawer keeps only product controls.
         if (diagnosticsOpen) {
             MaterialDiagnostics(
                 dark = dark,
@@ -941,6 +971,20 @@ fun HomeScreen(
                 },
                 hazeState = hazeState,
                 drawerStyle = drawerStyle,
+                homeRoleHeld = homeRoleHeld,
+                preferredHome = preferredHome,
+                statusLine = statusLine,
+                eventLog = eventLog,
+                seedLog = seedLog,
+                privateAppsHidden = privateAppsHidden,
+                profilesSeen = profilesSeen,
+                hasCrash = hasCrash,
+                seedRan = seedRan,
+                appCount = apps.size,
+                onCheckSlots = { checkSlots() },
+                onExportBackup = onExportBackup,
+                onImportBackup = onImportBackup,
+                onExportCrash = onExportCrash,
                 onClose = {
                     diagnosticsOpen = false
                     onLog("DIAGNOSTICS closed")
@@ -1077,10 +1121,13 @@ private fun RenameDialog(
 }
 
 /**
- * Hidden Material diagnostics screen — for Robert's eye, NOT a settings
- * screen. Shows the current tier, blur radius, tint, Haze flag and every
- * tier signal, the wallpaper switcher, and a force-Tier-3 switch so the
- * degradation fallback can be looked at on demand.
+ * Hidden diagnostics screen — for Robert's eye, NOT a settings screen.
+ * Shows the current tier, blur radius, tint, Haze flag and every tier
+ * signal, the wallpaper switcher, and a force-Tier-3 switch so the
+ * degradation fallback can be looked at on demand. Since S4.2 it also
+ * holds everything that used to be the drawer footer (Home-role lines,
+ * app count, seed status, status line, backup/crash export, slot check,
+ * log dump) — the product drawer no longer shows any of it.
  */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
@@ -1096,6 +1143,20 @@ private fun MaterialDiagnostics(
     onForceOpaqueChange: (Boolean) -> Unit,
     hazeState: HazeState,
     drawerStyle: GlassStyle?,
+    homeRoleHeld: Boolean?,
+    preferredHome: Boolean?,
+    statusLine: String,
+    eventLog: List<String>,
+    seedLog: List<String>,
+    privateAppsHidden: Int,
+    profilesSeen: Int,
+    hasCrash: Boolean,
+    seedRan: Boolean,
+    appCount: Int,
+    onCheckSlots: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    onExportCrash: () -> Unit,
     onClose: () -> Unit,
     onLog: (String) -> Unit,
 ) {
@@ -1114,7 +1175,13 @@ private fun MaterialDiagnostics(
                 },
             ),
     ) {
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(16.dp),
+        ) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1173,6 +1240,38 @@ private fun MaterialDiagnostics(
                 fontSize = 12.sp,
                 color = hintColor,
             )
+            Spacer(Modifier.height(12.dp))
+            // --- Launcher state (moved here from the drawer footer, S4.2) ---
+            Text("Rosie — 0.1.0-s4.2", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
+            Text("Home role held: ${homeRoleHeld?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
+            Text("Preferred Home: ${preferredHome?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
+            Text("Apps listed: $appCount (profiles: $profilesSeen, private-space hidden: $privateAppsHidden)", fontSize = 13.sp, color = labelColor)
+            Text("Starter set seeded this run: $seedRan", fontSize = 13.sp, color = labelColor)
+            Text(statusLine, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = labelColor)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onExportBackup) { Text("Export backup") }
+                OutlinedButton(onClick = onImportBackup) { Text("Import backup") }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onExportCrash, enabled = hasCrash) {
+                    Text(if (hasCrash) "Export last crash" else "No crash saved")
+                }
+                OutlinedButton(onClick = onCheckSlots) { Text("Check dock slots") }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("Log", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = labelColor)
+            for (line in eventLog.take(8)) {
+                Text(line, fontSize = 11.sp, color = hintColor)
+            }
+            if (seedLog.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                for (line in seedLog.takeLast(4)) {
+                    Text(line, fontSize = 11.sp, color = hintColor)
+                }
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -1206,21 +1305,15 @@ private fun WorkspacePane(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // S4 hero: the flip clock + weather tile sits CENTRED on the
-        // Home pane, above the workspace grid. Other panes keep their
-        // label. When the clock is toggled off (hero == null) the Home
-        // pane is just the grid — position is locked either way.
+        // Home pane, above the workspace grid. Other panes show just
+        // the grid — no labels (S4.2, audit R9: the "Pane N" /
+        // "Pane 0 — News feed (v2)" debug labels are deleted; the
+        // carousel is identified by the arc indicator only).
         if (pane == RosieTokens.HOME_PANE) {
             if (hero != null) {
                 hero()
                 Spacer(Modifier.height(8.dp))
             }
-        } else {
-            Text(
-                "Pane $pane${if (pane == 0) " — News feed (v2)" else ""}",
-                style = labelStyle.copy(fontSize = 11.sp),
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center,
-            )
         }
         for (row in 0 until RosieTokens.GRID_ROWS) {
             Row(
@@ -1293,7 +1386,14 @@ private fun WorkspacePane(
     }
 }
 
-/** The Dock Pocket: second dock ABOVE the main dock, same height, empty by default. */
+/** The Dock Pocket: second dock ABOVE the main dock, same height, empty by default.
+ *
+ * S4.2 geometry (audit R2): the Pocket is an ARC BAND — top edge and
+ * bottom edge are the same 240dp circle, 68dp apart (RosieArcBandShape).
+ * Its bottom edge IS the dock's top edge (same circle, apexes touching),
+ * so it nests onto the dock with zero gap at every x. Total height =
+ * 68dp + the sagitta over its 387dp chord (~98dp) = ~166dp.
+ */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun PocketStrip(
@@ -1310,12 +1410,18 @@ private fun PocketStrip(
 ) {
     val density = LocalDensity.current
     val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
+    // Pocket chord = screen width less its 12dp side padding; the
+    // sagitta (and therefore the height) is derived from that chord.
+    val chordDp = LocalConfiguration.current.screenWidthDp.dp - 24.dp
+    val sagittaDp = arcSagittaDp(chordDp, RosieTokens.ARC_RADIUS_DP)
+    val radiusPx = with(density) { RosieTokens.ARC_RADIUS_DP.toPx() }
+    val bandPx = with(density) { RosieTokens.DOCK_HEIGHT_DP.toPx() }
     Box(
         Modifier
             .fillMaxWidth()
-            .height(RosieTokens.DOCK_HEIGHT_DP + RosieTokens.ARC_SAGITTA_DP)
+            .height(RosieTokens.DOCK_HEIGHT_DP + sagittaDp)
             .padding(horizontal = 12.dp)
-            .clip(RosieArcShape(with(density) { RosieTokens.ARC_SAGITTA_DP.toPx() }))
+            .clip(RosieArcBandShape(radiusPx, bandPx))
             // Bright-content dimming: a 35% black scrim UNDER the glass
             // when the wallpaper behind the dock is bright (S0 P7).
             .then(
@@ -1341,6 +1447,17 @@ private fun PocketStrip(
                     },
                 ),
         )
+        // Rim highlight following the Pocket's TOP arc (S4.2): Haze's
+        // own refraction band follows a rounded rect, not the arc, so
+        // the visible rim is drawn by hand from the same circle.
+        Canvas(Modifier.fillMaxSize()) {
+            val arc = arcTopPath(size, radiusPx)
+            // 3px inside the edge: the clip would cut a stroke centred
+            // on the edge itself, so the rim sits just inside it.
+            translate(left = 0f, top = 3.dp.toPx()) {
+                drawPath(arc, color = Color.White.copy(alpha = 0.35f), style = Stroke(width = 1.dp.toPx()))
+            }
+        }
         if (pocketItems.isEmpty()) {
             Text(
                 "Drag apps here",
@@ -1391,40 +1508,20 @@ private fun PocketStrip(
 }
 
 /**
- * Arc LINE page indicator (D-S29): FLUSH with the top of the dock —
- * zero gap, EXACT SAME curve as the dock's arched top edge (same
- * radius/sagitta, same quadratic bezier), with a progress tick on the
- * arc at the current pane. Indication only, never a scrubber.
- */
-@Composable
-private fun ArcIndicator(paneIndex: Int) {
-    val density = LocalDensity.current
-    Canvas(
-        Modifier
-            .fillMaxWidth()
-            .height(RosieTokens.ARC_SAGITTA_DP + 4.dp),
-    ) {
-        val sag = with(density) { RosieTokens.ARC_SAGITTA_DP.toPx() }
-        val p0 = Offset(0f, sag)
-        val control = Offset(size.width / 2f, -sag)
-        val p2 = Offset(size.width, sag)
-        val path = Path().apply {
-            moveTo(p0.x, p0.y)
-            quadraticBezierTo(control.x, control.y, p2.x, p2.y)
-        }
-        drawPath(path, color = RosieTokens.ACCENT, style = Stroke(width = 2.dp.toPx()))
-        val t = paneIndex / 6f
-        val tick = DragEngine.bezierPoint(p0, control, p2, t)
-        drawCircle(color = RosieTokens.ACCENT, radius = 5.dp.toPx(), center = tick)
-    }
-}
-
-/**
  * The Rosie dock: custom Layout, self-measured. Bar = icon + 2×6dp
- * (68dp) + the 16dp arc sagitta, flush at the bottom. Three fixed
- * chrome slots, each exactly one third of the width — non-overlapping
- * by construction. All Apps left, Phone pill centre (in dock material,
- * NEVER a blue fill — D-S30), Pocket right.
+ * (68dp) + the TRUE-circle arc band (240dp radius -> ~116dp sagitta
+ * over the full-width chord, S4.2), flush at the bottom above the
+ * navigation bar. Three fixed chrome slots, each exactly one third of
+ * the width — non-overlapping by construction. All Apps left, Phone
+ * pill centre (white handset + white "Phone" on the dock glass, no
+ * separate capsule — D-S30 / S4.2), Pocket right.
+ *
+ * Arc LINE page indicator (D-S29): drawn ON the dock's top edge by the
+ * Canvas below — same circle as the clip (arcTopPath), so the gap is
+ * 0px by construction; HIDDEN while the Pocket is open. Indication
+ * only, never a scrubber. The rim highlight is also drawn here by
+ * hand (Haze's refraction band follows a rounded rect, not the arc —
+ * RosieMaterial.kt).
  */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
@@ -1433,8 +1530,9 @@ private fun RosieDock(
     hazeState: HazeState,
     dark: Boolean,
     dockStyle: GlassStyle?,
-    pillStyle: GlassStyle?,
     dimScrim: Boolean,
+    showIndicator: Boolean,
+    paneIndex: Int,
     onOpenDrawer: () -> Unit,
     onTogglePocket: () -> Unit,
     onLaunchPhone: () -> Unit,
@@ -1442,10 +1540,14 @@ private fun RosieDock(
 ) {
     val density = LocalDensity.current
     val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
+    // Dock chord = full screen width; the sagitta (and therefore the
+    // dock height) is derived from the 240dp radius and that chord.
+    val sagittaDp = arcSagittaDp(LocalConfiguration.current.screenWidthDp.dp, RosieTokens.ARC_RADIUS_DP)
+    val radiusPx = with(density) { RosieTokens.ARC_RADIUS_DP.toPx() }
     Box(
         Modifier
             .fillMaxWidth()
-            .height(RosieTokens.DOCK_HEIGHT_DP + RosieTokens.ARC_SAGITTA_DP)
+            .height(RosieTokens.DOCK_HEIGHT_DP + sagittaDp)
             .onGloballyPositioned { coords ->
                 onRegister("dock", DragEngine.TargetKind.DOCK, coords.boundsInRoot())
             },
@@ -1459,7 +1561,7 @@ private fun RosieDock(
         Box(
             Modifier
                 .fillMaxSize()
-                .clip(RosieArcShape(with(density) { RosieTokens.ARC_SAGITTA_DP.toPx() }))
+                .clip(RosieArcShape(radiusPx))
                 .then(
                     if (dimScrim) Modifier.background(Color.Black.copy(alpha = DIM_SCRIM_ALPHA))
                     else Modifier,
@@ -1479,6 +1581,23 @@ private fun RosieDock(
                     ),
             )
         }
+        // Arc-line indicator + rim, drawn ON the dock's top edge
+        // (unclipped overlay — the clip above would cut a stroke
+        // centred on the edge itself).
+        if (showIndicator) {
+            Canvas(Modifier.fillMaxSize()) {
+                val arc = arcTopPath(size, radiusPx)
+                // Rim highlight just inside the edge.
+                translate(left = 0f, top = 3.dp.toPx()) {
+                    drawPath(arc, color = Color.White.copy(alpha = 0.35f), style = Stroke(width = 1.dp.toPx()))
+                }
+                // Indicator line ON the edge: same circle as the clip.
+                drawPath(arc, color = RosieTokens.ACCENT, style = Stroke(width = 2.dp.toPx()))
+                val t = paneIndex / 6f
+                val tick = arcPointAt(size.width, radiusPx, t)
+                drawCircle(color = RosieTokens.ACCENT, radius = 5.dp.toPx(), center = tick)
+            }
+        }
         // Slots sit at the bottom of the band (below the arch rise).
         Layout(
             content = {
@@ -1493,32 +1612,34 @@ private fun RosieDock(
                 ) {
                     Text("Apps", color = labelColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
-                // Phone pill — centre (fixed chrome, dock material, NOT blue).
+                // Phone pill — centre (fixed chrome). S4.2: white
+                // handset + white "Phone" drawn directly on the dock
+                // glass (Hybrid Lab mock) — NO separate lighter
+                // capsule, NO blue text. The dock material IS the pill.
                 Box(
                     Modifier
                         .padding(horizontal = 8.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(50))
-                        .then(
-                            if (pillStyle != null) {
-                                Modifier.hazeGlass(input = HazeInput.Backdrop(hazeState), style = pillStyle)
-                            } else {
-                                Modifier.background(
-                                    if (dark) RosieTokens.PHONE_PILL_FILL_DARK else RosieTokens.PHONE_PILL_FILL,
-                                )
-                            },
-                        )
                         .onGloballyPositioned { coords ->
                             onRegister("slot:phone", DragEngine.TargetKind.DOCK, coords.boundsInRoot())
                         }
                         .clickable(onClick = onLaunchPhone),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        "Phone",
-                        color = RosieTokens.ACCENT,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_phone_handset),
+                            contentDescription = "Phone",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Phone",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
                 // Pocket — right (fixed chrome).
                 Box(
@@ -1535,7 +1656,7 @@ private fun RosieDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(RosieTokens.DOCK_HEIGHT_DP)
-                .offset { IntOffset(0, with(density) { RosieTokens.ARC_SAGITTA_DP.toPx() }.roundToInt()) },
+                .offset { IntOffset(0, with(density) { sagittaDp.toPx() }.roundToInt()) },
         ) { measurables, constraints ->
             // Self-measuring: bar height = icon + 2×6dp, three fixed slots,
             // no shared container, no external sizing object.
@@ -1553,7 +1674,16 @@ private fun RosieDock(
     }
 }
 
-/** Basic drawer: alphabetical list, search at top, launch, drag-to-home. */
+/** Basic drawer: alphabetical list, search at top, launch, drag-to-home.
+ *
+ * S4.2: the drawer is the PRODUCT drawer — app list, search, flip-clock
+ * toggle, Set as Home. The diagnostics footer (version / Home-role
+ * lines / app count / seed status / status line / backup+crash export /
+ * slot check / log dump) moved to the hidden diagnostics screen; the
+ * only diagnostics trace left here is the button that opens it.
+ * Personalize (S8/v2) will own these controls eventually; until then
+ * they stay here so Robert can reach them.
+ */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun DrawerOverlay(
@@ -1567,25 +1697,11 @@ private fun DrawerOverlay(
     onRegister: (String, Rect) -> Unit,
     onLaunchApp: (RosieApp) -> Unit,
     onClose: () -> Unit,
-    onCheckSlots: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     clockVisible: Boolean,
     onClockVisibleChange: (Boolean) -> Unit,
-    homeRoleHeld: Boolean?,
-    preferredHome: Boolean?,
-    statusLine: String,
-    eventLog: List<String>,
-    seedLog: List<String>,
-    privateAppsHidden: Int,
-    profilesSeen: Int,
-    hasCrash: Boolean,
-    seedRan: Boolean,
-    appCount: Int,
     onRequestHomeRole: () -> Unit,
     onOpenHomeSettings: () -> Unit,
-    onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit,
-    onExportCrash: () -> Unit,
 ) {
     // The drawer stays an IN-WINDOW overlay (the drag handoff needs the
     // root pointerInput to see drawer drags — a Dialog window would break
@@ -1608,7 +1724,13 @@ private fun DrawerOverlay(
                 },
             ),
     ) {
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(16.dp),
+        ) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1676,16 +1798,12 @@ private fun DrawerOverlay(
                         Text("No apps match “$query”.", fontSize = 14.sp, color = hintColor)
                     }
                 }
-                // --- Rosie controls (S1 flows, kept working) --------------
+                // --- Rosie controls (product controls only, S4.2) ------
+                // The diagnostics footer used to live here; it now lives
+                // in the hidden diagnostics screen. What stays: the
+                // flip-clock toggle and Set as Home / Home settings.
                 item {
                     Spacer(Modifier.height(16.dp))
-                    Text("Rosie — 0.1.0-s4.1", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
-                    Text("Home role held: ${homeRoleHeld?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
-                    Text("Preferred Home: ${preferredHome?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
-                    Text("Apps listed: $appCount (profiles: $profilesSeen, private-space hidden: $privateAppsHidden)", fontSize = 13.sp, color = labelColor)
-                    Text("Starter set seeded this run: $seedRan", fontSize = 13.sp, color = labelColor)
-                    Text(statusLine, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = labelColor)
-                    Spacer(Modifier.height(8.dp))
                     // S4: flip-clock visibility toggle (position is locked;
                     // the clock can only be shown or hidden, never moved).
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1705,30 +1823,7 @@ private fun DrawerOverlay(
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onExportBackup) { Text("Export backup") }
-                        OutlinedButton(onClick = onImportBackup) { Text("Import backup") }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onExportCrash, enabled = hasCrash) {
-                            Text(if (hasCrash) "Export last crash" else "No crash saved")
-                        }
-                        OutlinedButton(onClick = onCheckSlots) { Text("Check dock slots") }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onOpenDiagnostics) { Text("Material diagnostics") }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Text("Log", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = labelColor)
-                    for (line in eventLog.take(8)) {
-                        Text(line, fontSize = 11.sp, color = hintColor)
-                    }
-                    if (seedLog.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        for (line in seedLog.takeLast(4)) {
-                            Text(line, fontSize = 11.sp, color = hintColor)
-                        }
+                        OutlinedButton(onClick = onOpenDiagnostics) { Text("Diagnostics") }
                     }
                     Spacer(Modifier.height(24.dp))
                 }

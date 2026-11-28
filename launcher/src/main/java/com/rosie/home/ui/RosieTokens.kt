@@ -8,9 +8,16 @@ import androidx.compose.ui.unit.dp
  * nothing here is presented as locked by Robert).
  *
  * Dock bar height = icon + 2×6dp = 68dp (~1.21× icon; 2.2 device-proven
- * 180px). Arc radius 240dp / sagitta 16dp, SHARED by the dock's arched
- * top edge and the arc-line page indicator (D-S29). Accent #1b83c4 is
- * for glyphs/highlights only — NEVER the Phone pill fill (D-S30).
+ * 180px). Arc: ONE true circle, radius 240dp (S4.2 — the plan's number;
+ * the old ARC_SAGITTA_DP = 16dp token is deleted because a 240dp radius
+ * and a 16dp sagitta cannot both describe the same curve over a ~400dp
+ * chord). The sagitta is DERIVED from the radius and the actual chord
+ * (see ui/RosieMaterial.kt arcSagittaDp): ~116dp over the full-width
+ * 411dp dock chord, ~98dp over the 387dp Pocket chord — so the dock is
+ * 68 + ~116dp tall and the Pocket 68 + ~98dp. Robert has NOT picked a
+ * curvature number himself; 240dp is the plan's written token and this
+ * is his eye-check (S4.2 build log). Accent #1b83c4 is for
+ * glyphs/highlights only — NEVER the Phone pill fill (D-S30).
  *
  * S3 MATERIAL (real Haze glass — see ui/RosieMaterial.kt for the
  * token -> GlassStyle mapping, tiers and signals): the dock, Pocket,
@@ -24,7 +31,10 @@ object RosieTokens {
     const val DOCK_PAD_DP = 6
     val DOCK_HEIGHT_DP = (56 + 2 * DOCK_PAD_DP).dp // 68dp
     val ARC_RADIUS_DP = 240.dp
-    val ARC_SAGITTA_DP = 16.dp
+    // No ARC_SAGITTA_DP token: the sagitta is derived from ARC_RADIUS_DP
+    // and the actual chord width (RosieMaterial.arcSagittaDp). A fixed
+    // sagitta token disagreed with the radius (16dp vs ~116dp) and the
+    // drawn curve followed the token, not the radius (S4.1 audit §3.3).
     val ACCENT = Color(0xFF1B83C4)
     val PEARL = Color(0xFFF4F7FA)
 
@@ -46,17 +56,18 @@ object RosieTokens {
     /** Tier 3 fallback fill, dark: near-opaque Flint. */
     val FALLBACK_FILL_DARK = Color(0xFF161616).copy(alpha = 0.97f)
 
-    /** Phone pill fill (Tier-3 fallback only): dock material, slightly deeper pearl — never blue (D-S30). */
-    val PHONE_PILL_FILL = Color(0xFFE3EBF2).copy(alpha = 0.98f)
-
-    /** Phone pill fill (Tier-3 fallback only), dark. */
-    val PHONE_PILL_FILL_DARK = Color(0xFF232323).copy(alpha = 0.98f)
+    /** Phone pill (S4.2): no separate fill any more — the pill is white
+     *  handset + white "Phone" drawn directly on the dock glass, with no
+     *  lighter capsule of its own (S4.1 audit §3.3). These tokens are
+     *  deleted with the capsule; the dock material IS the pill material. */
 
     val SLOT_LABEL = Color(0xFF16324A)
     val PAGE_BEHIND = Color(0xFF0A0A0B)
 
-    /** S4 flip clock: digit size 56sp (plan wins; 34px too small — S0 P7), tile radius 24dp. */
-    const val FLIP_CLOCK_DIGIT_SP = 56
+    /** S4 flip clock: digit size 64sp (S4.2 — Robert's eye: 56sp read too
+     *  short; no number was locked in the plan, 64sp is the builder's
+     *  pick for his eye-check), tile radius 24dp. */
+    const val FLIP_CLOCK_DIGIT_SP = 64
     val CLOCK_TILE_RADIUS_DP = 24.dp
 
     /** S4 flip animation: 180 ms total (90 ms away + swap + 90 ms back). */

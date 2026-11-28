@@ -8,5 +8,10 @@
         <item name="android:windowNoTitle">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <!-- S4.2: Rosie blue is the primary in the framework theme too
+             (the Compose colorScheme in MainActivity is what the M3
+             components actually read; this keeps the window theme
+             consistent). -->
+        <item name="android:colorPrimary">@color/rosie_blue</item>
     </style>
 </resources>

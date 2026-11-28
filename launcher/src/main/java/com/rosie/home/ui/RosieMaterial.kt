@@ -174,17 +174,140 @@ const val DIM_LUMINANCE_THRESHOLD = 0.55f
 const val DIM_SCRIM_ALPHA = 0.35f
 
 /** The dock's arched top edge, shared by the clip AND the glass shape (D-S29). */
-class RosieArcShape(private val sagittaPx: Float) : Shape {
+fun arcSagittaDp(chord: androidx.compose.ui.unit.Dp, radius: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp {
+    val r = radius.value
+    val half = chord.value / 2f
+    require(half < r) { "chord $chord too wide for radius $radius" }
+    return (r - kotlin.math.sqrt(r * r - half * half)).dp
+}
+
+/** Drop of the true-circle arc below its apex at [offsetFromCenterPx] from the centre. */
+fun arcDropPx(offsetFromCenterPx: Float, radiusPx: Float): Float {
+    val r = radiusPx
+    val x = offsetFromCenterPx.coerceIn(-r, r)
+    return r - kotlin.math.sqrt(r * r - x * x)
+}
+
+/** Sagitta of the true-circle arc over a chord [chordPx] wide (== drop at the chord end). */
+fun arcSagittaPx(chordPx: Float, radiusPx: Float): Float =
+    arcDropPx(chordPx / 2f, radiusPx)
+
+/**
+ * Start angle / sweep (degrees, Android canvas convention: 0 = 3 o'clock,
+ * positive = clockwise) of the top arc over [chordPx] at radius [radiusPx].
+ * Verified by hand: 411dp chord -> start 211.1 sweep 117.8; 387dp chord ->
+ * start 216.3 sweep 107.5 (both pass through 270 = 12 o'clock, the apex).
+ */
+fun arcTopAngles(chordPx: Float, radiusPx: Float): Pair<Float, Float> {
+    val sagitta = arcSagittaPx(chordPx, radiusPx)
+    val start = Math.toDegrees(
+        kotlin.math.atan2((sagitta - radiusPx).toDouble(), (-chordPx / 2f).toDouble()),
+    ).toFloat().let { if (it < 0f) it + 360f else it }
+    val end = Math.toDegrees(
+        kotlin.math.atan2((sagitta - radiusPx).toDouble(), (chordPx / 2f).toDouble()),
+    ).toFloat().let { if (it < 0f) it + 360f else it }
+    return start to (end - start)
+}
+
+/**
+ * Path of the dock's top edge: the true 240dp-radius circle over the
+ * full width, apex at y=0, ends at y=sagitta. The indicator line, the
+ * dock clip, and the Pocket's bottom edge are ALL drawn from this one
+ * function — the indicator-to-dock gap and the pocket-to-dock gap are
+ * therefore 0px by construction, not by two numbers agreeing.
+ * (ArcGeometryTest pins the numbers: 411dp chord -> 116.03dp sagitta,
+ * 387dp chord -> 98.02dp.)
+ */
+fun arcTopPath(size: androidx.compose.ui.geometry.Size, radiusPx: Float): Path {
+    val sagitta = arcSagittaPx(size.width, radiusPx)
+    val (start, sweep) = arcTopAngles(size.width, radiusPx)
+    return Path().apply {
+        moveTo(0f, sagitta)
+        arcTo(
+            rect = androidx.compose.ui.geometry.Rect(
+                size.width / 2f - radiusPx, 0f,
+                size.width / 2f + radiusPx, 2f * radiusPx,
+            ),
+            startAngleDegrees = start,
+            sweepAngleDegrees = sweep,
+            forceMoveTo = false,
+        )
+    }
+}
+
+/**
+ * Point on the dock's top edge at fraction [t] (0 = left end, 0.5 =
+ * apex, 1 = right end), in dock-local coords (apex y=0). The arc-line
+ * tick is placed with this — same circle as the clip, so the tick sits
+ * exactly on the edge.
+ */
+fun arcPointAt(chordPx: Float, radiusPx: Float, t: Float): androidx.compose.ui.geometry.Offset {
+    val (start, sweep) = arcTopAngles(chordPx, radiusPx)
+    val angle = Math.toRadians((start + t.coerceIn(0f, 1f) * sweep).toDouble())
+    return androidx.compose.ui.geometry.Offset(
+        chordPx / 2f + radiusPx * kotlin.math.cos(angle).toFloat(),
+        radiusPx + radiusPx * kotlin.math.sin(angle).toFloat(),
+    )
+}
+
+/**
+ * The dock's arched top edge as a Shape: a TRUE circle of [radiusPx],
+ * not the old quadratic bezier. The sagitta is derived from the actual
+ * width (240dp radius -> ~116dp over the full-width 411dp chord), so
+ * the token and the drawn curve can never disagree again (S4.1 audit
+ * §3.3: the 16dp token and the 240dp token described different curves).
+ */
+class RosieArcShape(private val radiusPx: Float) : Shape {
     override fun createOutline(
         size: androidx.compose.ui.geometry.Size,
         layoutDirection: LayoutDirection,
         density: Density,
     ): Outline {
-        val path = Path().apply {
-            moveTo(0f, sagittaPx)
-            quadraticBezierTo(size.width / 2f, -sagittaPx, size.width, sagittaPx)
+        val path = arcTopPath(size, radiusPx).apply {
             lineTo(size.width, size.height)
             lineTo(0f, size.height)
+            close()
+        }
+        return Outline.Generic(path)
+    }
+}
+
+/**
+ * The Pocket as an arc BAND (S4.2, audit R2): top edge AND bottom edge
+ * are the same 240dp circle, [bandPx] apart — a band of constant
+ * vertical thickness following the arc. The bottom edge is the SAME
+ * circle as the dock's top edge (same radius, same centre x, apexes
+ * touching), so the Pocket nests onto the dock with zero gap at every
+ * x, not just at the centre. Total height = bandPx + sagitta(chord).
+ */
+class RosieArcBandShape(private val radiusPx: Float, private val bandPx: Float) : Shape {
+    override fun createOutline(
+        size: androidx.compose.ui.geometry.Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val sagitta = arcSagittaPx(size.width, radiusPx)
+        // Bottom edge: the same circle shifted down by bandPx — its
+        // centre is at (w/2, bandPx + R), so from the right end back to
+        // the left end the sweep is negative (counter-clockwise through
+        // the top of that circle, i.e. through y=bandPx at the centre).
+        val bottomStart = Math.toDegrees(
+            kotlin.math.atan2((sagitta - radiusPx).toDouble(), (size.width / 2f).toDouble()),
+        ).toFloat().let { if (it < 0f) it + 360f else it }
+        val bottomEnd = Math.toDegrees(
+            kotlin.math.atan2((sagitta - radiusPx).toDouble(), (-size.width / 2f).toDouble()),
+        ).toFloat().let { if (it < 0f) it + 360f else it }
+        val path = arcTopPath(size, radiusPx).apply {
+            lineTo(size.width, bandPx + sagitta)
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(
+                    size.width / 2f - radiusPx, bandPx,
+                    size.width / 2f + radiusPx, bandPx + 2f * radiusPx,
+                ),
+                startAngleDegrees = bottomStart,
+                sweepAngleDegrees = bottomEnd - bottomStart,
+                forceMoveTo = false,
+            )
             close()
         }
         return Outline.Generic(path)
@@ -200,8 +323,12 @@ class RosieArcShape(private val sagittaPx: Float) : Shape {
  * exactly as the spike and the experiment did, while the VISIBLE outline
  * is the arc clip (RosieArcShape). The glass's own refraction band
  * therefore follows a rounded rect inside the arc clip, not the arc
- * itself — recorded honestly here; the device frame will show whether
- * the rim reads right. The drawer sheet is full-bleed: RoundedCornerShape(0).
+ * itself — that Haze limitation STANDS (no API to fix it). What S4.2
+ * changes: the VISIBLE rim is now drawn by hand as a light stroke
+ * following the true arc (see RosieDock / PocketStrip in HomeScreen.kt),
+ * so the rim the eye sees follows the arc even though Haze's internal
+ * refraction band does not. The drawer sheet is full-bleed:
+ * RoundedCornerShape(0).
  */
 fun rosieGlassStyle(dark: Boolean, tier: MaterialTier, shape: RoundedCornerShape): GlassStyle? {
     if (tier == MaterialTier.OPAQUE) return null
@@ -236,50 +363,6 @@ fun rosieGlassStyle(dark: Boolean, tier: MaterialTier, shape: RoundedCornerShape
             }
             // Legacy-dark overrides (Haze docs: reproduce the former dark
             // Clear response — Clear uses its light response otherwise).
-            specularIntensity(0.42f)
-            edgeShadow(Color.Black.copy(alpha = 0.25f))
-            ambientResponse(0.22f)
-            contrast(0.12f)
-            whitePoint(-0.18f)
-            chromaMultiplier(1f)
-            hovered { lightingIntensity(0f); scale(1f) }
-            focused { lightingIntensity(0f); scale(1f) }
-            pressed { lightingIntensity(0f); scale(1f) }
-        }
-    }
-}
-
-/** Phone pill: same family as the dock glass, slightly more blur (S0 P7). */
-fun rosiePillStyle(dark: Boolean, tier: MaterialTier): GlassStyle? {
-    if (tier == MaterialTier.OPAQUE) return null
-    val reduced = tier == MaterialTier.REDUCED
-    return if (!dark) {
-        GlassStyle.clear.then {
-            tint(RosieTokens.PEARL.copy(alpha = if (reduced) 0.82f else 0.72f))
-            shape(RoundedCornerShape(50))
-            optics {
-                copy(
-                    refractionStrength = 0.40f,
-                    refractionHeightFraction = 0.15f,
-                    blurRadius = OpticalSizeValue.Fixed(if (reduced) 12.dp else 24.dp),
-                )
-            }
-            specularIntensity(0.48f)
-            hovered { lightingIntensity(0f); scale(1f) }
-            focused { lightingIntensity(0f); scale(1f) }
-            pressed { lightingIntensity(0f); scale(1f) }
-        }
-    } else {
-        GlassStyle.clear.then {
-            tint(RosieTokens.FLINT.copy(alpha = if (reduced) 0.94f else 0.88f))
-            shape(RoundedCornerShape(50))
-            optics {
-                copy(
-                    refractionStrength = 0.45f,
-                    refractionHeightFraction = 0.15f,
-                    blurRadius = OpticalSizeValue.Fixed(if (reduced) 11.dp else 22.dp),
-                )
-            }
             specularIntensity(0.42f)
             edgeShadow(Color.Black.copy(alpha = 0.25f))
             ambientResponse(0.22f)

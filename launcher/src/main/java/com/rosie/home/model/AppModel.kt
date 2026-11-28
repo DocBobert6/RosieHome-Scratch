@@ -112,14 +112,44 @@ class AppModel(private val context: Context) {
         }
     }
 
+    /**
+     * S4.2: every failure step logs (tag RosieIcons). The S4.1 audit
+     * could not pin why drawer icons were letter tiles because this
+     * function swallowed all three failure modes silently: no matching
+     * LauncherActivityInfo, getIcon returning null, and toBitmap
+     * throwing (logged by the caller in HomeScreen).
+     */
     fun iconFor(app: RosieApp, densityDpi: Int): android.graphics.drawable.Drawable? {
-        return try {
+        val info = try {
             launcherApps.getActivityList(null, app.user)
                 .firstOrNull { it.componentName == app.component }
-                ?.getIcon(densityDpi)
         } catch (e: Exception) {
+            android.util.Log.d(
+                "RosieIcons",
+                "iconFor ${app.label}: getActivityList threw ${e.javaClass.simpleName}",
+            )
+            return null
+        }
+        if (info == null) {
+            android.util.Log.d(
+                "RosieIcons",
+                "iconFor ${app.label}: no LauncherActivityInfo for ${app.component.flattenToString()}",
+            )
+            return null
+        }
+        val icon = try {
+            info.getIcon(densityDpi)
+        } catch (e: Exception) {
+            android.util.Log.d(
+                "RosieIcons",
+                "iconFor ${app.label}: getIcon threw ${e.javaClass.simpleName}",
+            )
             null
         }
+        if (icon == null) {
+            android.util.Log.d("RosieIcons", "iconFor ${app.label}: getIcon returned null")
+        }
+        return icon
     }
 
     fun launch(app: RosieApp): Boolean {
