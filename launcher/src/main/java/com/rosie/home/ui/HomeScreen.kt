@@ -35,7 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -229,7 +228,8 @@ private fun AppTile(
     appModel: AppModel,
     onLaunchApp: (RosieApp) -> Unit,
 ) {
-    val densityDpi = LocalDensity.current.densityDpi
+    val context = LocalContext.current
+    val densityDpi = context.resources.displayMetrics.densityDpi
     val bitmap = remember(app, densityDpi) {
         val drawable: Drawable? = app?.let { appModel.iconFor(it, densityDpi) }
         drawable?.toBitmap()

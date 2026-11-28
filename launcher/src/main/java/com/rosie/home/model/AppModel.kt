@@ -35,13 +35,37 @@ class AppModel(private val context: Context) {
     var profilesSeen: Int = 0
         private set
 
+    /**
+     * Private-space detection (D-S17). There is NO public API for this:
+     * `UserManager.isPrivateProfile(UserHandle)` is hidden (@SystemApi) and
+     * does not resolve against SDK 37 (CI 46169146734 proved it). So this
+     * is reflection with a graceful fallback: if the hidden method is
+     * absent or blocked, the profile is treated as NOT private and its
+     * apps are shown — a documented limitation, never a crash. When the
+     * private space is locked, `getActivityList` returns nothing for it
+     * anyway, so the visible window is only the unlocked state.
+     */
     fun isPrivateProfile(handle: UserHandle): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
         return try {
-            userManager.isPrivateProfile(handle)
+            val method = userManager.javaClass.getMethod("isPrivateProfile", UserHandle::class.java)
+            method.isAccessible = true
+            method.invoke(userManager, handle) as? Boolean ?: false
         } catch (e: Exception) {
             false
         }
+    }
+
+    /**
+     * Work-profile detection. `UserManager.isManagedProfile()` takes NO
+     * argument (it describes the calling user only — CI 46169146734) and
+     * there is no public per-handle variant, so: any profile that is
+     * neither the current user nor the private profile is treated as the
+     * work profile. On a phone that is exactly the managed-profile case.
+     */
+    fun isWorkProfile(handle: UserHandle): Boolean {
+        if (handle == Process.myUserHandle()) return false
+        return !isPrivateProfile(handle)
     }
 
     /** All launchable apps for the current user + work profile, private space excluded. */
@@ -65,11 +89,7 @@ class AppModel(private val context: Context) {
                 hidden += activities.size
                 continue
             }
-            val isWork = try {
-                userManager.isManagedProfile(handle)
-            } catch (e: Exception) {
-                false
-            }
+            val isWork = isWorkProfile(handle)
             for (info in activities) {
                 out.add(RosieApp(info.componentName, info.label, handle, isWork))
             }
