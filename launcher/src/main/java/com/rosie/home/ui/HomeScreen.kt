@@ -110,8 +110,8 @@ import kotlin.math.roundToInt
  * - Workspace grid per pane (4×4, S1 Room layout; starter set on the
  *   centre pane's bottom row, cells 12–15).
  * - Rosie dock as a self-measuring Compose custom Layout: bar =
- *   icon + 2×6dp (68dp), flush-bottom arc band (true 240dp-radius
- *   circle, sagitta derived from the chord — ~116dp full-width, S4.2),
+ *   icon + 2×6dp (68dp), flush-bottom arc band (true 880dp-radius
+ *   circle, sagitta derived from the chord — ~24dp full-width, S4.3),
  *   three fixed chrome slots with non-overlapping rects
  *   (All Apps left / Phone pill centre / Pocket right).
  * - Arc LINE page indicator FLUSH with the top of the dock (zero gap,
@@ -729,13 +729,16 @@ fun HomeScreen(
             Modifier
                 .fillMaxSize()
                 // S4.2 (audit R8 + gesture-bar overlap): the content
-                // starts BELOW the status bar and the dock sits ABOVE
-                // the navigation/gesture bar. The wallpaper behind
-                // keeps drawing edge-to-edge (it is a sibling Box with
-                // no insets). Hero top lands at status-bar + the
-                // pane's 8dp — ~y100px on the 10a, vs y25px before.
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+                // starts BELOW the status bar. S4.3 (D-S7): the dock
+                // sits FLUSH at the screen bottom — there is NO
+                // navigationBarsPadding on this Column any more, so no
+                // bottom inset lifts the dock and no grass shows under
+                // it; the system gesture bar sits ON the dock glass.
+                // The wallpaper behind keeps drawing edge-to-edge (it
+                // is a sibling Box with no insets). Hero top lands at
+                // status-bar + the pane's 8dp — ~y100px on the 10a,
+                // vs y25px before S4.2.
+                .statusBarsPadding(),
         ) {
             // --- onboarding (first run) ----------------------------------
             if (!onboardingDone) {
@@ -1389,10 +1392,10 @@ private fun WorkspacePane(
 /** The Dock Pocket: second dock ABOVE the main dock, same height, empty by default.
  *
  * S4.2 geometry (audit R2): the Pocket is an ARC BAND — top edge and
- * bottom edge are the same 240dp circle, 68dp apart (RosieArcBandShape).
+ * bottom edge are the same 880dp circle, 68dp apart (RosieArcBandShape).
  * Its bottom edge IS the dock's top edge (same circle, apexes touching),
  * so it nests onto the dock with zero gap at every x. Total height =
- * 68dp + the sagitta over its 387dp chord (~98dp) = ~166dp.
+ * 68dp + the sagitta over its 387dp chord (~21.5dp) = ~90dp.
  */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
@@ -1509,12 +1512,13 @@ private fun PocketStrip(
 
 /**
  * The Rosie dock: custom Layout, self-measured. Bar = icon + 2×6dp
- * (68dp) + the TRUE-circle arc band (240dp radius -> ~116dp sagitta
- * over the full-width chord, S4.2), flush at the bottom above the
- * navigation bar. Three fixed chrome slots, each exactly one third of
- * the width — non-overlapping by construction. All Apps left, Phone
- * pill centre (white handset + white "Phone" on the dock glass, no
- * separate capsule — D-S30 / S4.2), Pocket right.
+ * (68dp) + the TRUE-circle arc band (880dp radius -> ~24dp sagitta
+ * over the full-width chord, S4.3), flush at the bottom of the screen
+ * (D-S7 — the gesture bar sits on the dock, not in grass below it).
+ * Three fixed chrome slots, each exactly one third of the width —
+ * non-overlapping by construction. All Apps left, Phone pill centre
+ * (white handset + white "Phone" on the dock glass, no separate
+ * capsule — D-S30 / S4.2), Pocket right.
  *
  * Arc LINE page indicator (D-S29): drawn ON the dock's top edge by the
  * Canvas below — same circle as the clip (arcTopPath), so the gap is
@@ -1541,7 +1545,7 @@ private fun RosieDock(
     val density = LocalDensity.current
     val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
     // Dock chord = full screen width; the sagitta (and therefore the
-    // dock height) is derived from the 240dp radius and that chord.
+    // dock height) is derived from the 880dp radius and that chord.
     val sagittaDp = arcSagittaDp(LocalConfiguration.current.screenWidthDp.dp, RosieTokens.ARC_RADIUS_DP)
     val radiusPx = with(density) { RosieTokens.ARC_RADIUS_DP.toPx() }
     Box(

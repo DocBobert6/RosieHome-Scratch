@@ -8,16 +8,21 @@ import androidx.compose.ui.unit.dp
  * nothing here is presented as locked by Robert).
  *
  * Dock bar height = icon + 2×6dp = 68dp (~1.21× icon; 2.2 device-proven
- * 180px). Arc: ONE true circle, radius 240dp (S4.2 — the plan's number;
- * the old ARC_SAGITTA_DP = 16dp token is deleted because a 240dp radius
- * and a 16dp sagitta cannot both describe the same curve over a ~400dp
- * chord). The sagitta is DERIVED from the radius and the actual chord
- * (see ui/RosieMaterial.kt arcSagittaDp): ~116dp over the full-width
- * 411dp dock chord, ~98dp over the 387dp Pocket chord — so the dock is
- * 68 + ~116dp tall and the Pocket 68 + ~98dp. Robert has NOT picked a
- * curvature number himself; 240dp is the plan's written token and this
- * is his eye-check (S4.2 build log). Accent #1b83c4 is for
- * glyphs/highlights only — NEVER the Phone pill fill (D-S30).
+ * 180px). Arc: ONE true circle, radius 880dp (S4.3 — Robert's option A).
+ * RADIUS AND SAGITTA ARE DIFFERENT THINGS: the radius is the circle the
+ * arc is cut from, the sagitta is how far that circle rises over the
+ * dock's chord — and the sagitta is DERIVED from the radius and the
+ * actual chord (see ui/RosieMaterial.kt arcSagittaDp), never tokenised
+ * on its own. 880dp gives ~24dp of rise over the full-width 411dp dock
+ * chord (the lab mock's 24px, inside the 2011 photos' shallow band),
+ * so the dock is 68 + ~24 = ~92dp tall at the centre, ~10% of the
+ * 923dp screen, and holds the full 68dp bar at the edges — a BAR with
+ * a shallow arc on its top edge only, NOT a lens, NOT a capsule, NOT
+ * thin pointed tips. The Pocket's 387dp chord gives ~21.5dp of rise,
+ * so the Pocket is ~90dp tall. The S4.2 token (240dp as a circle
+ * radius) was the bug: it gave 116dp of rise and a 188dp-tall dome
+ * (S4_2_DOCK_MEASUREMENT.md). Accent #1b83c4 is for glyphs/highlights
+ * only — NEVER the Phone pill fill (D-S30).
  *
  * S3 MATERIAL (real Haze glass — see ui/RosieMaterial.kt for the
  * token -> GlassStyle mapping, tiers and signals): the dock, Pocket,
@@ -30,11 +35,14 @@ object RosieTokens {
     val ICON_DP = 56.dp
     const val DOCK_PAD_DP = 6
     val DOCK_HEIGHT_DP = (56 + 2 * DOCK_PAD_DP).dp // 68dp
-    val ARC_RADIUS_DP = 240.dp
+    val ARC_RADIUS_DP = 880.dp
     // No ARC_SAGITTA_DP token: the sagitta is derived from ARC_RADIUS_DP
     // and the actual chord width (RosieMaterial.arcSagittaDp). A fixed
     // sagitta token disagreed with the radius (16dp vs ~116dp) and the
     // drawn curve followed the token, not the radius (S4.1 audit §3.3).
+    // And a radius token must never be read as a sagitta: 240dp AS A
+    // RADIUS gave 116dp of rise (S4.2). 880dp as a radius gives ~24dp
+    // of rise over the 411dp dock chord (S4.3, option A).
     val ACCENT = Color(0xFF1B83C4)
     val PEARL = Color(0xFFF4F7FA)
 

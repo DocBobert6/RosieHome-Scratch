@@ -210,13 +210,13 @@ fun arcTopAngles(chordPx: Float, radiusPx: Float): Pair<Float, Float> {
 }
 
 /**
- * Path of the dock's top edge: the true 240dp-radius circle over the
+ * Path of the dock's top edge: the true 880dp-radius circle over the
  * full width, apex at y=0, ends at y=sagitta. The indicator line, the
  * dock clip, and the Pocket's bottom edge are ALL drawn from this one
  * function — the indicator-to-dock gap and the pocket-to-dock gap are
  * therefore 0px by construction, not by two numbers agreeing.
- * (ArcGeometryTest pins the numbers: 411dp chord -> 116.03dp sagitta,
- * 387dp chord -> 98.02dp.)
+ * (ArcGeometryTest pins the numbers: 411dp chord -> 24.33dp sagitta,
+ * 387dp chord -> 21.54dp.)
  */
 fun arcTopPath(size: androidx.compose.ui.geometry.Size, radiusPx: Float): Path {
     val sagitta = arcSagittaPx(size.width, radiusPx)
@@ -253,9 +253,14 @@ fun arcPointAt(chordPx: Float, radiusPx: Float, t: Float): androidx.compose.ui.g
 /**
  * The dock's arched top edge as a Shape: a TRUE circle of [radiusPx],
  * not the old quadratic bezier. The sagitta is derived from the actual
- * width (240dp radius -> ~116dp over the full-width 411dp chord), so
+ * width (880dp radius -> ~24dp over the full-width 411dp chord), so
  * the token and the drawn curve can never disagree again (S4.1 audit
  * §3.3: the 16dp token and the 240dp token described different curves).
+ * The shape is a BAR, not a lens: the top edge is the shallow arc and
+ * the sides drop STRAIGHT down from the arc ends to a FLAT bottom, so
+ * the dock holds the full 68dp bar height at the screen edges (square
+ * bottom corners, flush to the screen bottom) — it never tapers to
+ * thin pointed tips. ArcGeometryTest pins the edge height.
  */
 class RosieArcShape(private val radiusPx: Float) : Shape {
     override fun createOutline(
@@ -274,7 +279,7 @@ class RosieArcShape(private val radiusPx: Float) : Shape {
 
 /**
  * The Pocket as an arc BAND (S4.2, audit R2): top edge AND bottom edge
- * are the same 240dp circle, [bandPx] apart — a band of constant
+ * are the same 880dp circle, [bandPx] apart — a band of constant
  * vertical thickness following the arc. The bottom edge is the SAME
  * circle as the dock's top edge (same radius, same centre x, apexes
  * touching), so the Pocket nests onto the dock with zero gap at every
@@ -397,7 +402,8 @@ fun styleSummary(dark: Boolean, tier: MaterialTier): String = when (tier) {
 
 /**
  * Average relative luminance (0..1) of the wallpaper behind the dock:
- * the bottom 84dp band of the visible crop. [shiftPx] is the clamped
+ * the bottom 92dp band of the visible crop (the dock's own height:
+ * 68dp bar + ~24dp arc rise, S4.3). [shiftPx] is the clamped
  * horizontal parallax shift (0..bitmapWidth-screenWidth); the dock zone
  * is unshifted vertically because the wallpaper is drawn 1:1 in px and
  * exactly screen-height tall. Sampled on a coarse grid — cheap enough to
@@ -409,7 +415,7 @@ fun dockZoneLuminance(
     screenWidthPx: Float,
     density: Float,
 ): Float {
-    val dockHeightPx = (84f * density).toInt().coerceAtLeast(1)
+    val dockHeightPx = (92f * density).toInt().coerceAtLeast(1)
     val y0 = (bitmap.height - dockHeightPx).coerceAtLeast(0)
     val x0 = shiftPx.toInt().coerceIn(0, (bitmap.width - 1).coerceAtLeast(0))
     val x1 = (x0 + screenWidthPx.toInt()).coerceAtMost(bitmap.width)
