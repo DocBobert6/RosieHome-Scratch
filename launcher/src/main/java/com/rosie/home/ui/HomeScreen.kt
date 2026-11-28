@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -937,7 +938,6 @@ fun HomeScreen(
                     drawerOpen = false
                     onLog("DRAWER closed")
                 },
-                onCheckSlots = { checkSlots() },
                 onOpenDiagnostics = {
                     diagnosticsOpen = true
                     onLog("DIAGNOSTICS opened")
