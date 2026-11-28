@@ -120,8 +120,11 @@ fun WidgetProbeScreen(activity: Activity) {
             return
         }
         val id = host.allocateAppWidgetId()
+        // NOTE: bindAppWidgetIdIfAllowed is on AppWidgetManager, not
+        // AppWidgetHost (allocate is the host's method). The plan's
+        // "allocate → bindAppWidgetIdIfAllowed()" spans both classes.
         val allowed = try {
-            host.bindAppWidgetIdIfAllowed(id, provider.provider, null)
+            appWidgetManager.bindAppWidgetIdIfAllowed(id, provider.provider, null)
         } catch (e: Exception) {
             SpikeLog.log("WIDGET bindAppWidgetIdIfAllowed ERR ${e.javaClass.simpleName}: ${e.message}")
             false
