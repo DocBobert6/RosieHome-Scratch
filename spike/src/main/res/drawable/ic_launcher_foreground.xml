@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPIKE placeholder icon: a house with a curved roof (Rosie Home app
+     icon direction, D-S13-adjacent). NOT the confirmed maroon-rose artwork;
+     the spike is a test app. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#1b83c4"
+        android:pathData="M54,22 L88,48 L88,86 L20,86 L20,48 Z" />
+    <path
+        android:fillColor="#7a1f2b"
+        android:pathData="M54,58m-8,0a8,8 0,1 1,16 0a8,8 0,1 1,-16 0" />
+</vector>
