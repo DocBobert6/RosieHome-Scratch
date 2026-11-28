@@ -8,9 +8,6 @@ import com.rosie.home.model.RosieApp
  * discrimination-tested against the unfixed behaviour.
  */
 
-/** Hit-test result shared by the drag path and the pending-menu path (S4.5). */
-data class AppHit(val app: RosieApp, val source: String, val pane: Int, val cell: Int)
-
 /** Popup-menu target: the app, where it was long-pressed, and its pane/cell (-1 for drawer/pocket). */
 data class AppMenuTarget(val app: RosieApp, val source: String, val pane: Int, val cell: Int)
 

@@ -21,6 +21,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.rosie.home.crash.CrashExport
 import com.rosie.home.data.Backup
@@ -145,6 +148,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // S4.6 immersive (NEW DECISION by Robert — supersedes the plan's
+        // status-bar decision, plan §3.1): Rosie Home is immersive full
+        // screen — status bar + navigation/gesture bar hidden, hero
+        // clock is the time. Re-hidden on every resume (a transient
+        // reveal must not stick).
+        hideSystemBars()
+        logEvent("IMMERSIVE system bars hidden (transient-by-swipe) — hero clock is the time")
         appModel = AppModel(this)
         repository = LayoutRepository(this)
 
@@ -242,7 +252,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        hideSystemBars()
         refreshHomeRole("resume")
+    }
+
+    /**
+     * S4.6 immersive: hide the status bars + navigation bars, transient
+     * by swipe (BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE — an edge swipe
+     * reveals the bars temporarily; system navigation gestures — back,
+     * Home, recents — keep working, the gesture pill is hidden at rest).
+     * Content draws edge-to-edge (setDecorFitsSystemWindows false).
+     * Trade-offs, stated plainly: the hero clock is the only time
+     * display and battery % is visible only on a transient reveal;
+     * the notification shade needs two swipes (first reveals the
+     * status bar, second opens the shade); the red recording pill is
+     * a SYSTEM overlay and will still show during recordings.
+     */
+    private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.hide(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars())
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     }
 
     override fun onDestroy() {

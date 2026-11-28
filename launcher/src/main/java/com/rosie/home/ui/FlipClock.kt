@@ -51,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 // import, from foundation.gestures.
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -150,41 +151,75 @@ fun resolveMessagesComponent(context: Context): String? =
  * Tap = press + release before the hold fires without moving; long-press
  * = held [holdMs] without moving. Movement beyond [moveThresholdPx]
  * cancels both (a swipe starting on the hero stays a swipe).
+ *
+ * S4.6 affordance (Phone pill): when [affordanceMs] is set, the finger
+ * still being down at that point fires [onHoldAffordance] (the pill
+ * tints — the user sees the hold coming and can lift before 650 ms),
+ * and releasing before [holdMs] still taps and fires [onHoldEnd] to
+ * clear the tint. A release before the affordance point taps exactly
+ * as before; without an affordance the behaviour is byte-for-byte the
+ * old one (one phase, full [holdMs]). [affordanceMs] must be < [holdMs].
  */
 fun Modifier.pressHold(
     holdMs: Long,
     moveThresholdPx: Float,
     onTap: () -> Unit,
     onLongPress: () -> Unit,
-): Modifier = pointerInput(holdMs, moveThresholdPx) {
+    affordanceMs: Long? = null,
+    onHoldAffordance: (() -> Unit)? = null,
+    onHoldEnd: (() -> Unit)? = null,
+): Modifier = pointerInput(holdMs, moveThresholdPx, affordanceMs) {
+    require(affordanceMs == null || affordanceMs in 1 until holdMs) {
+        "pressHold affordanceMs ($affordanceMs) must be < holdMs ($holdMs)"
+    }
     awaitPointerEventScope {
         while (true) {
             val down = awaitFirstDown()
             val downPos = down.position
             var moved = false
-            // Wait for release, but only up to the hold time: if the
-            // timeout fires first, the finger is still down — long-press.
-            val releasedInTime = withTimeoutOrNull(holdMs) {
-                var released = false
-                while (!released) {
-                    val ev = awaitPointerEvent()
-                    for (change in ev.changes) {
-                        if ((change.position - downPos).getDistance() > moveThresholdPx) moved = true
-                        if (!change.pressed) released = true
+            // Wait for release, but only up to a deadline: if the
+            // timeout fires first, the finger is still down.
+            suspend fun awaitRelease(timeoutMs: Long): Boolean? =
+                withTimeoutOrNull(timeoutMs) {
+                    var released = false
+                    while (!released) {
+                        val ev = awaitPointerEvent()
+                        for (change in ev.changes) {
+                            if ((change.position - downPos).getDistance() > moveThresholdPx) moved = true
+                            if (!change.pressed) released = true
+                        }
                     }
+                    true
                 }
-                true
+            // Phase A (affordance only): release before the affordance
+            // point is a plain tap, exactly as before.
+            val affordAt = affordanceMs?.takeIf { onHoldAffordance != null }
+            var afforded = false
+            val releasedEarly = if (affordAt != null) awaitRelease(affordAt) else null
+            if (releasedEarly == true) {
+                if (!moved) onTap()
+                continue
             }
+            if (affordAt != null && releasedEarly == null) {
+                afforded = true
+                onHoldAffordance?.invoke()
+            }
+            // Phase B: release before the hold time is STILL a tap
+            // (the affordance warned, it did not commit); holding the
+            // full time is the long-press. Wait for the finger to lift
+            // before listening again.
+            val remainingMs = if (affordAt != null) holdMs - affordAt else holdMs
+            val releasedInTime = awaitRelease(remainingMs)
             if (releasedInTime == null) {
-                // Held the full 650 ms without moving: long-press. Wait
-                // for the finger to lift before listening again.
                 if (!moved) onLongPress()
                 var released = false
                 while (!released) {
                     val ev = awaitPointerEvent()
                     if (ev.changes.all { !it.pressed }) released = true
                 }
+                if (afforded) onHoldEnd?.invoke()
             } else {
+                if (afforded) onHoldEnd?.invoke()
                 if (!moved) onTap()
             }
         }
@@ -292,10 +327,19 @@ fun FlipClockHero(
     val amPm = if (hour24 < 12) "AM" else "PM"
     val moveThresholdPx = with(density) { 24.dp.toPx() }
 
+    // S4.6 (audit issue 1): FIXED 347dp wide, centred in the page
+    // (RosieTokens.HERO_WIDTH_DP) — NOT fillMaxWidth. The S4.5 pager
+    // contentPadding (40dp each side) narrowed the page to 331dp and
+    // the fillMaxWidth hero shrank to 265.6dp with it, wrapping the
+    // weather lines and the "PM". 347dp overflows the 331dp page by
+    // 8dp per side into the 40dp peek zones — harmless, it is a
+    // floating tile over wallpaper. The centring is done by the
+    // caller's wrapper Box (WorkspacePane); this Box only fixes the
+    // width. testTag "heroTile" is the S46WiredTest width check.
     Box(
         Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+            .width(RosieTokens.HERO_WIDTH_DP)
+            .testTag("heroTile")
             .clip(RoundedCornerShape(RosieTokens.CLOCK_TILE_RADIUS_DP))
             .then(
                 if (dimScrim) Modifier.background(Color.Black.copy(alpha = DIM_SCRIM_ALPHA))
@@ -352,6 +396,9 @@ fun FlipClockHero(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = digitColor,
+                        // S4.6: never wrap — at 265.6dp wide the "PM"
+                        // wrapped to "P"/"M" and overflowed the tile.
+                        maxLines = 1,
                         modifier = Modifier.padding(start = 8.dp),
                     )
                 }
@@ -397,16 +444,23 @@ fun FlipClockHero(
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = labelColor,
+                            maxLines = 1,
                         )
                         Text(
                             "${DemoWeather.HIGH_LOW}  ·  ${DemoWeather.PLACE}",
                             fontSize = 12.sp,
                             color = labelColor,
+                            // S4.6: one line each — at 265.6dp wide both
+                            // lines wrapped ("Dry / Ridge", "DEMO — /
+                            // not live"). maxLines = 1 is the guard; at
+                            // the restored 347dp they fit with room.
+                            maxLines = 1,
                         )
                         Text(
                             "${DemoWeather.DATE}  ·  DEMO — not live",
                             fontSize = 11.sp,
                             color = hintColor,
+                            maxLines = 1,
                         )
                     }
                 }

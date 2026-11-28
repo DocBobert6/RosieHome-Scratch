@@ -214,11 +214,12 @@ fun arcTopAngles(chordPx: Float, radiusPx: Float): Pair<Float, Float> {
  * full width, apex at y=0, ends at y=sagitta. The indicator line, the
  * dock clip, and the Pocket's bottom edge are ALL drawn from this one
  * function. Whether the Pocket's bottom edge actually meets the dock's
- * top edge in the laid-out Column is pinned by
- * ArcGeometryTest.pocketBottomMeetsDockTopInSharedCoords (S4.5) — the
- * S4.2/S4.4 "0px by construction" claims were wrong twice because the
- * construction encoded the wrong offset, and no test modelled the
- * shared coordinates. The device frame is the real proof.
+ * top edge in the LAID-OUT section is asserted on the laid-out rects
+ * (S46WiredTest + the Diagnostics POCKET-LAYOUT line, S4.6) — the
+ * S4.5 shared-coordinate test pinned the arc functions given an
+ * assumed dock top and still missed the ~11dp laid-out gap the S4.5
+ * device frame showed, and the S4.2/S4.4 "0px by construction" claims
+ * were wrong twice before that. The device frame is the real proof.
  * (ArcGeometryTest pins the numbers: 411dp chord -> 24.33dp sagitta.)
  */
 fun arcTopPath(size: androidx.compose.ui.geometry.Size, radiusPx: Float): Path {
@@ -288,15 +289,16 @@ class RosieArcShape(private val radiusPx: Float) : Shape {
  * apex sat at pocketTop + 68dp while the dock's top apex sat at
  * pocketTop + 89.54dp, a full sagitta of grass at every x. With the
  * bandPx + sagitta shift the bottom apex lands on the dock's top apex
- * (the Pocket's layout height in the Column is bandPx + sagitta and
- * the dock is NOT offset — see HomeScreen PocketStrip call site; an
- * offset of −sagitta on the dock would put its apex at bandPx and
- * re-open exactly the same sagitta gap, so there is deliberately no
- * dock offset). The band's drawn height is therefore
- * bandPx + 2 × sagitta: the Pocket's glass extends sagitta below its
- * layout box, overlapping the dock's transparent top corners. The
- * shared-coordinate test (ArcGeometryTest, S4.5) asserts the two arcs
- * coincide; the device frame is the real proof.
+ * (S4.6: the Pocket strip is laid out at the top of the shared section
+ * Box with its full drawn height bandPx + 2 × sagitta, and the dock is
+ * placed at bandPx + sagitta below it — one explicit placement, no
+ * overflow, no −sagitta dock offset; an offset of −sagitta on the dock
+ * would put its apex at bandPx and re-open exactly the same sagitta
+ * gap, so there is deliberately no such offset). The band's drawn
+ * height is therefore bandPx + 2 × sagitta. Whether the arcs meet in
+ * the laid-out section is asserted on the laid-out rects (S46WiredTest
+ * + Diagnostics POCKET-LAYOUT line) — the measured deviation is
+ * reported, never a construction claim.
  */
 class RosieArcBandShape(private val radiusPx: Float, private val bandPx: Float) : Shape {
     override fun createOutline(

@@ -1,0 +1,278 @@
+package com.rosie.home
+
+import android.content.ComponentName
+import android.content.Context
+import android.os.Process
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertDoesNotExist
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.fetchSemanticsNodes
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import com.rosie.home.data.LayoutRepository
+import com.rosie.home.data.Prefs
+import com.rosie.home.model.AppModel
+import com.rosie.home.model.RosieApp
+import com.rosie.home.ui.HomeScreen
+import com.rosie.home.ui.RosieTokens
+import com.rosie.home.ui.arcSagittaDp
+import com.rosie.home.ui.pocketDockLaidOutDeviationPx
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * S4.6 wired-path tests — the S4.5 audit's core complaint was that
+ * the S4.5 tests proved pure functions while the device failed on the
+ * WIRED path (the Phone pill's pressHold wiring, the drawer row's
+ * clickable winning the press race). These tests render the real
+ * HomeScreen and drive the real composables:
+ *
+ * - Phone: the saved DataStore choice is set, the pill is tapped, and
+ *   the launch dispatch + picker state are asserted (not the pure
+ *   phoneTapAction — S45LogicTest still covers that).
+ * - Menu/drag: a drawer row is long-pressed and the menu opening (and,
+ *   with a move, the drag starting) is asserted on the real row.
+ * - Hero: the laid-out hero width is asserted from the composed rect.
+ * - Pocket: the laid-out strip/dock rects are asserted against the
+ *   band+sagitta construction.
+ *
+ * The launch itself is observed at the onLaunchApp dispatch (the
+ * LauncherApps IPC behind AppModel.launch is device-proven only, and
+ * is not asserted here — the test pins that the tap reaches the
+ * launch, which is the path that failed).
+ *
+ * Robolectric runner (like StartupGateTest): HomeScreen constructs
+ * RosieApp / LayoutRepository / AppModel, which need framework
+ * classes. Requires testOptions.unitTests.isIncludeAndroidResources
+ * = true (the wallpaper bitmap decodes from resources).
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class S46WiredTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var context: Context
+    private lateinit var appModel: AppModel
+    private lateinit var repository: LayoutRepository
+    private val launches = mutableListOf<RosieApp>()
+    private val logLines = mutableListOf<String>()
+
+    private fun dialer() = RosieApp(
+        ComponentName(
+            "com.google.android.dialer",
+            "com.google.android.dialer.DialtactsActivity",
+        ),
+        "Phone", Process.myUserHandle(), false,
+    )
+
+    private fun otherApp() = RosieApp(
+        ComponentName("com.example.other", ".Main"),
+        "Other App", Process.myUserHandle(), false,
+    )
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        appModel = AppModel(context)
+        repository = LayoutRepository(context)
+    }
+
+    private fun render(apps: List<RosieApp>, savedPhone: String? = null) {
+        // The saved choice is seeded BEFORE composition: HomeScreen
+        // reads it once in a LaunchedEffect on launch.
+        runBlocking { Prefs.setPhoneAppComponent(context, savedPhone) }
+        launches.clear()
+        logLines.clear()
+        composeRule.setContent {
+            HomeScreen(
+                apps = apps,
+                homeRoleHeld = true,
+                preferredHome = true,
+                onboardingDone = true,
+                seedRan = false,
+                statusLine = "Ready",
+                eventLog = emptyList(),
+                seedLog = emptyList(),
+                privateAppsHidden = 0,
+                profilesSeen = 1,
+                hasCrash = false,
+                wallpaperChoice = RosieTokens.WALLPAPER_W2,
+                onWallpaperChange = {},
+                clockVisible = true,
+                onClockVisibleChange = {},
+                repository = repository,
+                appModel = appModel,
+                onRequestHomeRole = {},
+                onOpenHomeSettings = {},
+                onFinishOnboarding = {},
+                onExportBackup = {},
+                onImportBackup = {},
+                onExportCrash = {},
+                onLaunchApp = { launches.add(it) },
+                onLog = { logLines.add(it) },
+            )
+        }
+        composeRule.waitForIdle()
+    }
+
+    // --- Phone wired path (audit issue 2) -------------------------------
+
+    @Test
+    fun phoneTapWithSavedChoiceLaunchesDialerPickerStaysClosed() {
+        val dialer = dialer()
+        render(listOf(dialer, otherApp()), savedPhone = dialer.component.flattenToString())
+        // The pill is a pressHold detector (no semantics click action),
+        // so the tap goes through touch injection, not performClick.
+        composeRule.onNodeWithText("Phone").performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertEquals("tap must launch the saved dialer", listOf(dialer), launches)
+        composeRule.onNodeWithText("Choose phone app").assertDoesNotExist()
+        assertTrue(
+            "tap must log the saved-choice branch, got: $logLines",
+            logLines.any { it == "PHONE opened Phone (saved choice)" },
+        )
+    }
+
+    @Test
+    fun phoneTapWithNoSavedChoiceOpensPicker() {
+        val dialer = dialer()
+        render(listOf(dialer, otherApp()), savedPhone = null)
+        composeRule.onNodeWithText("Phone").performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertTrue("no launch without a saved choice", launches.isEmpty())
+        composeRule.onNodeWithText("Choose phone app").assertIsDisplayed()
+        assertTrue(
+            "tap must log the no-saved-choice branch, got: $logLines",
+            logLines.any { it.startsWith("PHONE no saved choice") },
+        )
+    }
+
+    // --- Drawer row long-press (audit issue 6) --------------------------
+
+    private fun openDrawerWithApps() {
+        render(listOf(dialer(), otherApp()))
+        composeRule.onNodeWithText("Apps").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Other App").assertIsDisplayed()
+    }
+
+    @Test
+    fun drawerRowLongPressOpensMenu() {
+        openDrawerWithApps()
+        composeRule.onNodeWithText("Other App").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Add to home").assertIsDisplayed()
+        assertTrue(
+            "long-press must log the row-local pending line, got: $logLines",
+            logLines.any { it.contains("DRAG long-press pending") && it.contains("(row-local)") },
+        )
+        assertTrue(
+            "menu must log its open, got: $logLines",
+            logLines.any { it == "MENU opened app=Other App source=drawer" },
+        )
+    }
+
+    @Test
+    fun drawerRowLongPressDragStartsDrag() {
+        openDrawerWithApps()
+        composeRule.onNodeWithText("Other App").performTouchInput {
+            down()
+            advanceTimeBy(700)
+            moveBy(Offset(0f, 120f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertTrue(
+            "long-press + move must start a drag, got: $logLines",
+            logLines.any { it.startsWith("DRAG start app=Other App source=drawer") },
+        )
+    }
+
+    @Test
+    fun workspaceCellLongPressDragStartsDrag() {
+        val other = otherApp()
+        render(listOf(dialer(), other))
+        repository.moveToWorkspace(
+            other.component.flattenToString(), 0L, "Other App",
+            RosieTokens.HOME_PANE, 12,
+        )
+        composeRule.waitUntil(5000) {
+            composeRule.onAllNodesWithText("Other App").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Other App").performTouchInput {
+            down()
+            advanceTimeBy(700)
+            moveBy(Offset(0f, 120f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertTrue(
+            "workspace long-press + move must start a drag, got: $logLines",
+            logLines.any { it.startsWith("DRAG start app=Other App source=workspace") },
+        )
+    }
+
+    // --- Hero width (audit issue 1) --------------------------------------
+
+    @Test
+    fun heroWidthIs347dpCentredOnThePage() {
+        render(listOf(dialer(), otherApp()))
+        val density = composeRule.density.density
+        val bounds = composeRule.onNodeWithTag("heroTile").getBoundsInRoot()
+        assertEquals(347f, bounds.width / density, 2f)
+        // Centred on the page (which is centred in the viewport):
+        // the hero centre is the screen centre.
+        val rootWidth = composeRule.onRoot().getBoundsInRoot().width
+        assertEquals(rootWidth / 2f, bounds.center.x, 2f * density)
+    }
+
+    // --- Pocket laid-out rects (audit issue 7) ---------------------------
+
+    @Test
+    fun pocketLaidOutRectsMeet() {
+        render(listOf(dialer(), otherApp()))
+        composeRule.onNodeWithText("Pocket").performClick()
+        composeRule.waitForIdle()
+        val density = composeRule.density.density
+        val strip = composeRule.onNodeWithTag("pocketStrip").getBoundsInRoot()
+        val dock = composeRule.onNodeWithTag("rosieDock").getBoundsInRoot()
+        // The chord is the laid-out dock width (fillMaxWidth) — the
+        // same width the composition used for the sagitta.
+        val chordDp = dock.width / density
+        val sagittaDp = arcSagittaDp(
+            chordDp.dp, RosieTokens.ARC_RADIUS_DP,
+        ).value
+        val bandPx = RosieTokens.DOCK_HEIGHT_DP.value * density
+        val sagittaPx = sagittaDp * density
+        // The dock's laid-out top is band + sagitta below the strip's.
+        assertEquals(
+            bandPx + sagittaPx, dock.top - strip.top, 1f * density,
+        )
+        // Second relation: the dock bottom sits one bar (68dp) below
+        // the strip bottom (strip is band + 2×sagitta tall, dock is
+        // band + sagitta, both ending at the section bottom).
+        assertEquals(bandPx, dock.bottom - strip.bottom, 1f * density)
+        // The deviation helper agrees with the laid-out rects.
+        assertEquals(
+            0f,
+            pocketDockLaidOutDeviationPx(strip.top, dock.top, bandPx, sagittaPx),
+            1f * density,
+        )
+    }
+}

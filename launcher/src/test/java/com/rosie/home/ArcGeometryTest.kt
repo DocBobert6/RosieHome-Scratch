@@ -17,14 +17,18 @@ import org.junit.Test
 /**
  * Arc geometry test (S4.2, numbers revised S4.3) — pins the numbers
  * behind the dock / Pocket / indicator geometry, and proves the three
- * shapes nest with zero gap AND that the dock is a BAR, not a lens.
- *
- * The dock, the Pocket and the arc-line indicator are all drawn from ONE
- * true circle (radius 880dp, RosieMaterial.arcTopPath / arcPointAt), so
- * the indicator-to-dock gap and the pocket-to-dock gap are 0px by
- * construction. These tests pin the derived numbers and the sharing:
- * if anyone re-introduces a second curve (a bezier, a fixed sagitta
- * token), the numbers below stop matching and the test fails.
+ * shapes are drawn from ONE true circle (radius 880dp,
+ * RosieMaterial.arcTopPath / arcPointAt), so the indicator-to-dock
+ * curve and the pocket-to-dock curve can never disagree: if anyone
+ * re-introduces a second curve (a bezier, a fixed sagitta token), the
+ * numbers below stop matching and the test fails. What this does NOT
+ * prove — and must never again be claimed to prove — is the LAID-OUT
+ * gap: the S4.5 shared-coordinate gate passed while the phone showed
+ * ~11dp of grass, because it modelled assumed positions, not laid-out
+ * ones. The laid-out positions are asserted by S46WiredTest (real
+ * composed rects) and printed in Diagnostics; the device frame is
+ * still the eye-check for "reads as curved", "a bar not a lens" and
+ * "flush" — see the S4.3 build log.
  *
  * S4.3 (Robert's option A): radius 240dp -> 880dp. Radius and sagitta
  * are different things — the S4.2 token (240dp as a circle radius)

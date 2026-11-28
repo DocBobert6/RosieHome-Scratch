@@ -85,6 +85,17 @@ object RosieTokens {
     const val FLIP_CLOCK_DIGIT_SP = 64
     val CLOCK_TILE_RADIUS_DP = 24.dp
 
+    /** S4.6 hero width (audit issue 1): the hero tile is a FIXED 347dp
+     *  wide, centred in the page — the width it had in S4.1–S4.4
+     *  (measured 345.5dp on the S4.1 frame). The S4.5 pager
+     *  contentPadding (40dp each side) narrowed the page to 331dp and
+     *  the fillMaxWidth hero shrank to 265.6dp with it, wrapping the
+     *  weather lines and the "PM". 347dp overflows the 331dp page by
+     *  8dp per side into the 40dp peek zones — harmless, it is a
+     *  floating tile over wallpaper. S46LogicTest pins the number and
+     *  the overflow; S46WiredTest pins the laid-out width. */
+    val HERO_WIDTH_DP = 347.dp
+
     /** S4 flip animation: 180 ms total (90 ms away + swap + 90 ms back). */
     const val FLIP_ANIMATION_MS = 180
 

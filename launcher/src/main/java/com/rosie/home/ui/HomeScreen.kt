@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,8 +28,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -59,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -74,6 +77,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -206,6 +210,13 @@ fun HomeScreen(
     val screenWidthPx = with(density) {
         LocalConfiguration.current.screenWidthDp.dp.toPx()
     }
+    // S4.6: Pocket/dock sagitta, hoisted — the Pocket section, the drag
+    // pills and the Diagnostics pocket-layout line all share this one
+    // value (it was computed inline at two call sites before).
+    val pocketSagittaDp = arcSagittaDp(
+        LocalConfiguration.current.screenWidthDp.dp,
+        RosieTokens.ARC_RADIUS_DP,
+    )
 
     // --- layout state (Room is the single source of truth) --------------
     val layoutItems by repository.items.collectAsState(initial = emptyList())
@@ -275,8 +286,8 @@ fun HomeScreen(
     var rejectedDrops by remember { mutableStateOf(0) }
 
     // --- S4.5 popup menu: one long-press, two outcomes ---------------
-    // The root detector's onDragStart (long-press fired) does NOT start
-    // a drag any more — it records a PENDING menu candidate and opens a
+    // The row-local long-press (onRowLongPressStart, S4.6) does NOT
+    // start a drag — it records a PENDING menu candidate and opens a
     // 200ms window: move > 8dp -> drag (existing S4.4 behaviour, chip
     // appears); still held at expiry -> menu opens; lift before expiry
     // -> menu opens on release. See pendingMenuOutcome (S45Logic).
@@ -658,61 +669,21 @@ fun HomeScreen(
         onLog("MENU dismissed (back)")
     }
 
-    // --- drag handling (root-level: survives drawer dismissal) ------------
+    // --- drag handling (S4.6: row-local detection; the drag state itself
+    //     still lives here, at HomeScreen level, so a drag survives drawer
+    //     dismissal) -------------------------------------------------------
     // S4.4 (drag hijack, S4.3 diagnosis 1a): a drag NEVER changes the
     // layout at drag start. The drawer stays OPEN and the Pocket stays
     // exactly as it was — no dismiss, no auto-open, no workspace
     // shrink, no pills appearing — so the geometry under the finger
     // cannot move mid-drag. The drawer dismisses only once the drag
-    // has actually LEFT it (moved 24dp from the start point — see the
-    // onDrag handler below), revealing the frozen workspace; the
+    // has actually LEFT it (moved 24dp from the start point — see
+    // onRowDragMove below), revealing the frozen workspace; the
     // Pocket opens only from its dock button, or when the dragged chip
     // hovers the Pocket/dock area (i.e. the drop resolves there).
     // dragStartOffset is the anchor for that 24dp "left the drawer" test.
     var dragStartOffset by remember { mutableStateOf(Offset.Zero) }
     val dragDismissThresholdPx = with(density) { 24.dp.toPx() }
-    // S4.5: hit-test shared by the drag path and the pending-menu path.
-    // Returns (app, source, pane, cell) — pane/cell are -1 for drawer/pocket.
-    fun hitTestApp(offset: Offset): AppHit? {
-        val drawerHit = if (drawerOpen) {
-            registry.entries.firstOrNull { it.key.startsWith("drawer:") && it.value.contains(offset) }
-        } else {
-            null
-        }
-        // S4.5: pocket items only hit-test while the Pocket is OPEN —
-        // the registry is append-only, so a stale pocketitem rect from
-        // an earlier open session must not steal a workspace long-press
-        // (same class of bug as the S4.4 stale-pocket drop steal).
-        val pocketHit = if (pocketOpen) {
-            registry.entries.firstOrNull {
-                it.key.startsWith("pocketitem:") && it.value.contains(offset)
-            }
-        } else {
-            null
-        }
-        val cellHit = registry.entries.firstOrNull {
-            it.key.startsWith("cell:") && it.value.contains(offset)
-        }
-        return when {
-            drawerHit != null -> {
-                val app = byComponent[drawerHit.key.removePrefix("drawer:")] ?: return null
-                AppHit(app, "drawer", -1, -1)
-            }
-            pocketHit != null -> {
-                val app = byComponent[pocketHit.key.removePrefix("pocketitem:")] ?: return null
-                AppHit(app, "pocket", -1, -1)
-            }
-            cellHit != null -> {
-                val parts = cellHit.key.split(":")
-                val pane = parts.getOrNull(1)?.toIntOrNull() ?: return null
-                val cell = parts.getOrNull(2)?.toIntOrNull() ?: return null
-                val item = placedCells[pane to cell] ?: return null
-                val app = byComponent[item.componentName] ?: return null
-                AppHit(app, "workspace", pane, cell)
-            }
-            else -> null
-        }
-    }
     fun beginDrag(app: RosieApp, source: String, pane: Int, cell: Int, offset: Offset) {
         dragging = true
         dragApp = app
@@ -913,120 +884,162 @@ fun HomeScreen(
         else apps.filter { it.label.toString().contains(drawerQuery, ignoreCase = true) }
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            // Stable key on purpose: `dragging` and `drawerOpen` both
-            // change MID-DRAG (S4.4: the drawer dismisses once the drag
-            // has moved 24dp). Keying on them would restart — and
-            // cancel — the in-progress gesture.
-            .pointerInput(Unit) {
-                detectDragGesturesAfterLongPress(
-                    // S4.5 (issue 3): one long-press, two outcomes. The
-                    // long-press firing records a PENDING menu candidate
-                    // and opens a 200ms window — it does NOT start a
-                    // drag. Move > 8dp inside the window -> drag
-                    // (existing S4.4 behaviour, chip appears); still
-                    // held at expiry -> menu; lift before expiry ->
-                    // menu on release.
-                    onDragStart = { offset ->
-                        val hit = hitTestApp(offset)
-                        if (hit == null) {
-                            onLog("DRAG start on empty space — no drag")
-                        } else {
-                            pendingApp = hit.app
-                            pendingSource = hit.source
-                            pendingPane = hit.pane
-                            pendingCell = hit.cell
-                            pendingStartOffset = offset
-                            dragOffset = offset
-                            onLog(
-                                "DRAG long-press pending app=${hit.app.label} source=${hit.source} " +
-                                    "(200ms: move >8dp to drag, hold for menu)",
-                            )
-                            pendingJob?.cancel()
-                            pendingJob = scope.launch {
-                                delay(200)
-                                val app = pendingApp
-                                val src = pendingSource
-                                val pane = pendingPane
-                                val cell = pendingCell
-                                if (app != null && src != null && !dragging) {
-                                    pendingApp = null
-                                    pendingSource = null
-                                    pendingPane = -1
-                                    pendingCell = -1
-                                    openAppMenu(app, src, pane, cell)
-                                }
-                            }
-                        }
-                    },
-                    onDragEnd = {
-                        val pending = pendingApp
-                        if (pending != null) {
-                            // Finger lifted before the 200ms window
-                            // expired: the menu opens on release.
-                            pendingJob?.cancel()
-                            pendingJob = null
-                            val src = pendingSource ?: "drawer"
-                            val pane = pendingPane
-                            val cell = pendingCell
-                            pendingApp = null
-                            pendingSource = null
-                            pendingPane = -1
-                            pendingCell = -1
-                            openAppMenu(pending, src, pane, cell)
-                        } else {
-                            endDrag()
-                        }
-                    },
-                    onDragCancel = {
-                        pendingJob?.cancel()
-                        pendingJob = null
-                        pendingApp = null
-                        pendingSource = null
-                        dragging = false
-                        dragApp = null
-                        onLog("DRAG cancelled — bounce-back")
-                    },
-                    onDrag = { _, dragAmount ->
-                        dragOffset += dragAmount
-                        val pending = pendingApp
-                        if (pending != null) {
-                            val movedDp = (dragOffset - pendingStartOffset).getDistance() / density.density
-                            if (pendingMenuOutcome(movedDp) == PendingMenuOutcome.DRAG) {
-                                val src = pendingSource ?: "drawer"
-                                val pane = pendingPane
-                                val cell = pendingCell
-                                pendingJob?.cancel()
-                                pendingJob = null
-                                pendingApp = null
-                                pendingSource = null
-                                pendingPane = -1
-                                pendingCell = -1
-                                beginDrag(pending, src, pane, cell, dragOffset)
-                            }
-                            // Still pending and under 8dp: keep waiting
-                            // — the 200ms timer (or the lift) opens the menu.
-                        } else if (dragging && dragSource == "drawer" && drawerOpen) {
-                            // S4.4: a drawer drag leaves the drawer only
-                            // once it has MOVED — 24dp from the start
-                            // point. Dismissing here (not at drag start)
-                            // reveals the frozen workspace under the
-                            // finger; the Pocket stays exactly as it was.
-                            val moved = (dragOffset - dragStartOffset).getDistance()
-                            if (moved > dragDismissThresholdPx) {
-                                drawerOpen = false
-                                onLog(
-                                    "DRAWER dismissed mid-drag (drag left the drawer, " +
-                                        "moved ${moved.roundToInt()}px) — pocket stays " +
-                                        "closed, workspace frozen",
-                                )
-                            }
-                        }
-                    },
+    // --- S4.6 row-local long-press (audit issue 6): the four callbacks
+    // below are the SAME pending-menu / drag machinery S4.5 built
+    // (200ms window, 8dp discriminator, drawer dismisses at 24dp) —
+    // only the DETECTION moved. The root detectDragGesturesAfterLongPress
+    // is REMOVED: it never fired on device in S4.1–S4.5 (the row's own
+    // clickable won the press race — which also explains why no drag
+    // has ever been recorded). Each row now carries its own
+    // detectDragGesturesAfterLongPress + combinedClickable tap (see
+    // RowGestureHandlers / the row sites below), so the long-press is
+    // detected where the finger is. A long-press on empty space now
+    // does nothing at all (the old "DRAG start on empty space" log
+    // line goes away with the root detector). The callbacks close over
+    // remembered state, so the row-local pointerInput blocks that
+    // capture them stay correct across recompositions.
+    fun onRowLongPressStart(app: RosieApp, source: String, pane: Int, cell: Int, offset: Offset) {
+        pendingApp = app
+        pendingSource = source
+        pendingPane = pane
+        pendingCell = cell
+        pendingStartOffset = offset
+        dragOffset = offset
+        onLog(
+            "DRAG long-press pending app=${app.label} source=$source (row-local) " +
+                "(200ms: move >8dp to drag, hold for menu)",
+        )
+        pendingJob?.cancel()
+        pendingJob = scope.launch {
+            delay(200)
+            val a = pendingApp
+            val src = pendingSource
+            val p = pendingPane
+            val c = pendingCell
+            if (a != null && src != null && !dragging) {
+                pendingApp = null
+                pendingSource = null
+                pendingPane = -1
+                pendingCell = -1
+                openAppMenu(a, src, p, c)
+            }
+        }
+    }
+    fun onRowDragMove(dragAmount: Offset) {
+        dragOffset += dragAmount
+        val pending = pendingApp
+        if (pending != null) {
+            val movedDp = (dragOffset - pendingStartOffset).getDistance() / density.density
+            if (pendingMenuOutcome(movedDp) == PendingMenuOutcome.DRAG) {
+                val src = pendingSource ?: "drawer"
+                val pane = pendingPane
+                val cell = pendingCell
+                pendingJob?.cancel()
+                pendingJob = null
+                pendingApp = null
+                pendingSource = null
+                pendingPane = -1
+                pendingCell = -1
+                beginDrag(pending, src, pane, cell, dragOffset)
+            }
+            // Still pending and under 8dp: keep waiting — the 200ms
+            // timer (or the lift) opens the menu.
+        } else if (dragging && dragSource == "drawer" && drawerOpen) {
+            // S4.4: a drawer drag leaves the drawer only once it has
+            // MOVED — 24dp from the start point. Dismissing here (not
+            // at drag start) reveals the frozen workspace under the
+            // finger; the Pocket stays exactly as it was.
+            val moved = (dragOffset - dragStartOffset).getDistance()
+            if (moved > dragDismissThresholdPx) {
+                drawerOpen = false
+                onLog(
+                    "DRAWER dismissed mid-drag (drag left the drawer, " +
+                        "moved ${moved.roundToInt()}px) — pocket stays " +
+                        "closed, workspace frozen",
                 )
-            },
+            }
+        }
+    }
+    fun onRowDragEnd() {
+        val pending = pendingApp
+        if (pending != null) {
+            // Finger lifted before the 200ms window expired: the menu
+            // opens on release.
+            pendingJob?.cancel()
+            pendingJob = null
+            val src = pendingSource ?: "drawer"
+            val pane = pendingPane
+            val cell = pendingCell
+            pendingApp = null
+            pendingSource = null
+            pendingPane = -1
+            pendingCell = -1
+            openAppMenu(pending, src, pane, cell)
+        } else {
+            endDrag()
+        }
+    }
+    fun onRowDragCancel() {
+        pendingJob?.cancel()
+        pendingJob = null
+        pendingApp = null
+        pendingSource = null
+        dragging = false
+        dragApp = null
+        onLog("DRAG cancelled — bounce-back")
+    }
+    // One shared handler set for the three row sources (drawer /
+    // workspace / Pocket) — passed down to DrawerOverlay, WorkspacePane
+    // and PocketStrip. The tap is the row's own combinedClickable (the
+    // long-press detector's onDragStart carries the app + source).
+    val rowGestures = RowGestureHandlers(
+        onTap = { app -> onLaunchApp(app) },
+        onLongPressStart = { app, source, pane, cell, offset ->
+            onRowLongPressStart(app, source, pane, cell, offset)
+        },
+        onDrag = { dragAmount -> onRowDragMove(dragAmount) },
+        onDragEnd = { onRowDragEnd() },
+        onDragCancel = { onRowDragCancel() },
+    )
+
+    // --- S4.6 Pocket instrumentation (audit issue 7): the three laid-out
+    // rects — section container, Pocket strip, dock — in root coords,
+    // read from the same registrations the drag engine uses. The
+    // deviation is the MEASURED laid-out gap, never a construction
+    // claim (S4.5's shared-coordinate gate pinned the arc functions
+    // given an assumed dock top, while the device frame showed the
+    // laid-out Pocket sitting ~11dp high). The line is shown in
+    // Diagnostics and logged when the Pocket opens, so the next frame
+    // can be checked against numbers.
+    val pocketSectionRect = registry["pocketSection"]
+    val pocketStripRect = registry["pocket"]
+    val dockRect = registry["dock"]
+    val pocketLayoutLine = if (pocketOpen && pocketStripRect != null && dockRect != null) {
+        val deviationPx = pocketDockLaidOutDeviationPx(
+            pocketStripRect.top,
+            dockRect.top,
+            with(density) { RosieTokens.DOCK_HEIGHT_DP.toPx() },
+            with(density) { pocketSagittaDp.toPx() },
+        )
+        val gapDp = (dockRect.top - pocketStripRect.top) / density.density
+        val expectDp = RosieTokens.DOCK_HEIGHT_DP.value + pocketSagittaDp.value
+        "POCKET-LAYOUT section top=${pocketSectionRect?.top?.roundToInt() ?: -1}px " +
+            "strip top=${pocketStripRect.top.roundToInt()}px dock top=${dockRect.top.roundToInt()}px " +
+            "gap=${"%.1f".format(gapDp)}dp (expect ${"%.1f".format(expectDp)}dp, " +
+            "deviation ${"%.1f".format(deviationPx / density.density)}dp) · " +
+            "strip bottom=${pocketStripRect.bottom.roundToInt()}px " +
+            "dock bottom=${dockRect.bottom.roundToInt()}px"
+    } else if (pocketOpen) {
+        "POCKET-LAYOUT measuring… (strip/dock rects not registered yet)"
+    } else {
+        ""
+    }
+    LaunchedEffect(pocketOpen, pocketStripRect, dockRect) {
+        if (pocketLayoutLine.startsWith("POCKET-LAYOUT section")) onLog(pocketLayoutLine)
+    }
+
+    Box(
+        Modifier.fillMaxSize(),
     ) {
         // --- launcher-drawn wallpaper: the Haze source, translated with
         //     the pager offset (D-S18). The system wallpaper is NEVER
@@ -1049,20 +1062,22 @@ fun HomeScreen(
             )
         }
 
+        // S4.6 (immersive, NEW DECISION by Robert — supersedes the
+        // plan's status-bar decision, plan §3.1): the status bar is
+        // hidden, so the hero top is a FIXED floor of 30dp (~y80px) —
+        // just below the punch-hole camera — NOT derived from the
+        // status bar: max(status-bar inset, 30dp), so it holds whether
+        // the bars are hidden or transiently shown. S4.3 (D-S7): the
+        // dock sits FLUSH at the screen bottom — there is NO
+        // navigationBarsPadding on this Column any more, so no bottom
+        // inset lifts the dock. The wallpaper behind keeps drawing
+        // edge-to-edge (it is a sibling Box with no insets).
+        val statusBarTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+        val heroTopPadding = maxOf(statusBarTopDp, 30.dp)
         Column(
             Modifier
                 .fillMaxSize()
-                // S4.2 (audit R8 + gesture-bar overlap): the content
-                // starts BELOW the status bar. S4.3 (D-S7): the dock
-                // sits FLUSH at the screen bottom — there is NO
-                // navigationBarsPadding on this Column any more, so no
-                // bottom inset lifts the dock and no grass shows under
-                // it; the system gesture bar sits ON the dock glass.
-                // The wallpaper behind keeps drawing edge-to-edge (it
-                // is a sibling Box with no insets). Hero top lands at
-                // status-bar + the pane's 8dp — ~y100px on the 10a,
-                // vs y25px before S4.2.
-                .statusBarsPadding(),
+                .padding(top = heroTopPadding),
         ) {
             // --- onboarding (first run) ----------------------------------
             if (!onboardingDone) {
@@ -1114,7 +1129,11 @@ fun HomeScreen(
             ) {
                 HorizontalPager(
                     state = pagerState,
-                    userScrollEnabled = !dragging,
+                    // S4.6: scrolling also yields while a row long-press
+                    // is pending — the pending drag must not fight the
+                    // pager for the finger (same guard as the drawer
+                    // list and the Pocket row below).
+                    userScrollEnabled = !dragging && pendingApp == null,
                     // S4.5 (issue 6): 40dp of horizontal peek so the
                     // neighbouring panes show — tilted — at rest. The
                     // tilt (18°, scale 0.92, alpha 0.75) existed in
@@ -1135,13 +1154,18 @@ fun HomeScreen(
                                 // cameraDistance + TransformOrigin named explicitly.
                                 // Reduce Motion (animation scale 0) flattens the
                                 // pager — the tilt is motion, the glass is not.
+                                // S4.6 (audit issue 4): the mapping is EASED
+                                // (FastOutSlowInEasing on |offset| — see
+                                // easedTilt in S46Logic), 18° kept, finger
+                                // tracking kept (no spring on the value).
                                 val tilt = !signals.reduceMotion
-                                rotationY = if (tilt) pageOffset * -18f else 0f
+                                val eased = if (tilt) easedTilt(pageOffset) else TiltValues(0f, 1f, 1f)
+                                rotationY = eased.rotationY
                                 cameraDistance = 12f * density.density
                                 transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                scaleX = if (tilt) 1f - 0.08f * abs(pageOffset) else 1f
-                                scaleY = if (tilt) 1f - 0.08f * abs(pageOffset) else 1f
-                                alpha = if (tilt) 1f - 0.25f * abs(pageOffset).coerceIn(0f, 1f) else 1f
+                                scaleX = eased.scale
+                                scaleY = eased.scale
+                                alpha = eased.alpha
                             },
                     ) {
                         WorkspacePane(
@@ -1150,6 +1174,7 @@ fun HomeScreen(
                             byComponent = byComponent,
                             iconBitmaps = iconBitmaps,
                             appModel = appModel,
+                            rowGestures = rowGestures,
                             hero = if (clockVisible) {
                                 {
                                     FlipClockHero(
@@ -1177,34 +1202,42 @@ fun HomeScreen(
                                 null
                             },
                             onRegister = { id, rect -> register(id, DragEngine.TargetKind.WORKSPACE_CELL, rect) },
-                            onLaunchApp = onLaunchApp,
                         )
                     }
                 }
             }
 
-            // --- Pocket: sibling ABOVE the dock; workspace shrinks while open.
-            // S4.5 geometry: the Pocket's drawn height is band + 2×sagitta
-            // (92.33 + 24.33 = 116.66dp at full width) but its layout
-            // height in this Column is band + sagitta (92.33dp) — the
-            // glass extends one sagitta below its layout box, overlapping
-            // the dock's transparent top corners, and the Pocket's bottom
-            // arc (band + sagitta offset) lands exactly on the dock's top
-            // arc. The dock is deliberately NOT offset: with a −sagitta
-            // dock offset its apex would sit at band (68dp) and the
-            // sagitta gap would reopen. Total Column height:
-            // 92.33 (Pocket) + 92.33 (dock) = 184.66dp — 2.79dp more than
-            // S4.4's 181.87dp, because the Pocket is now full-width
-            // (411dp chord, sagitta 24.33dp, not 21.54dp).
+            // --- Pocket + dock (S4.6, audit issue 7): ONE overlapping
+            // section Box with EXPLICIT placement — no overflow
+            // assumption. The Pocket strip is laid out at the section
+            // top with its FULL drawn height (band + 2×sagitta,
+            // 116.66dp at full width); the dock is placed at y =
+            // band + sagitta (92.33dp — the Pocket's layout height,
+            // used ONCE as the dock's placement). The shape's internal
+            // bottom-arc offset (band + sagitta, in the Pocket's own
+            // frame) and the dock's placement (band + sagitta, in the
+            // section frame) are the SAME shared point in different
+            // frames — not two layout offsets. The S4.5 double-count
+            // warning was about a −sagitta dock offset ON TOP OF the
+            // band+sagitta shape offset; there is no −sagitta offset
+            // here, and no child overflows its parent (the S4.5
+            // requiredHeight trick is gone: the section is tall enough
+            // to contain the full drawn strip). Section height is
+            // 2×(band+sagitta) = 184.66dp. The laid-out rects are
+            // instrumented (pocketLayoutLine, Diagnostics) and the
+            // gate asserts on them — the measured laid-out deviation
+            // is reported, never a "0px by construction" claim.
+            // The Pocket still matches the home dock exactly in shape
+            // and size (Robert's rule): same chord, same radius, same
+            // band height — the strip IS the dock's shape, shifted up.
             if (pocketOpen) {
-                val pocketSagittaDp = arcSagittaDp(
-                    LocalConfiguration.current.screenWidthDp.dp,
-                    RosieTokens.ARC_RADIUS_DP,
-                )
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .height(RosieTokens.DOCK_HEIGHT_DP + pocketSagittaDp),
+                        .height((RosieTokens.DOCK_HEIGHT_DP + pocketSagittaDp) * 2)
+                        .onGloballyPositioned { coords ->
+                            register("pocketSection", DragEngine.TargetKind.POCKET, coords.boundsInRoot())
+                        },
                 ) {
                     PocketStrip(
                         pocketItems = pocketItems,
@@ -1214,41 +1247,74 @@ fun HomeScreen(
                         dark = dark,
                         dockStyle = dockStyle,
                         dimScrim = dimScrim,
+                        rowGestures = rowGestures,
+                        scrollEnabled = pendingApp == null,
                         onRegisterPocket = { rect -> register("pocket", DragEngine.TargetKind.POCKET, rect) },
                         onRegisterItem = { id, rect -> register(id, DragEngine.TargetKind.POCKET, rect) },
-                        onLaunchApp = onLaunchApp,
                     )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(RosieTokens.DOCK_HEIGHT_DP + pocketSagittaDp)
+                            .offset(y = RosieTokens.DOCK_HEIGHT_DP + pocketSagittaDp),
+                    ) {
+                        RosieDock(
+                            hazeState = hazeState,
+                            dark = dark,
+                            dockStyle = dockStyle,
+                            pillStyle = pillStyle,
+                            dimScrim = dimScrim,
+                            showIndicator = !pocketOpen,
+                            paneIndex = DragEngine.paneIndex(pagerState.currentPage),
+                            onOpenDrawer = {
+                                drawerOpen = true
+                                onLog("DRAWER opened from dock")
+                            },
+                            onTogglePocket = {
+                                pocketOpen = !pocketOpen
+                                onLog("POCKET open=$pocketOpen (dock button)")
+                            },
+                            onLaunchPhone = { onPhoneTap() },
+                            onPhoneLongPress = {
+                                phonePickerOpen = true
+                                onLog("PHONE picker opened (long-press on the Phone pill)")
+                            },
+                            onRegister = { id, kind, rect -> register(id, kind, rect) },
+                            onLog = onLog,
+                        )
+                    }
                 }
+            } else {
+                // --- Rosie dock: custom Layout, self-measured. The arc
+                //     LINE page indicator is drawn ON the dock's top edge
+                //     inside RosieDock (D-S29, S4.2) — it is not a separate
+                //     element stacked above the dock any more; it is drawn
+                //     from the same arcTopPath as the clip.
+                RosieDock(
+                    hazeState = hazeState,
+                    dark = dark,
+                    dockStyle = dockStyle,
+                    pillStyle = pillStyle,
+                    dimScrim = dimScrim,
+                    showIndicator = !pocketOpen,
+                    paneIndex = DragEngine.paneIndex(pagerState.currentPage),
+                    onOpenDrawer = {
+                        drawerOpen = true
+                        onLog("DRAWER opened from dock")
+                    },
+                    onTogglePocket = {
+                        pocketOpen = !pocketOpen
+                        onLog("POCKET open=$pocketOpen (dock button)")
+                    },
+                    onLaunchPhone = { onPhoneTap() },
+                    onPhoneLongPress = {
+                        phonePickerOpen = true
+                        onLog("PHONE picker opened (long-press on the Phone pill)")
+                    },
+                    onRegister = { id, kind, rect -> register(id, kind, rect) },
+                    onLog = onLog,
+                )
             }
-
-            // --- Rosie dock: custom Layout, self-measured. The arc
-            //     LINE page indicator is drawn ON the dock's top edge
-            //     inside RosieDock (D-S29, S4.2) — it is not a separate
-            //     element stacked above the dock any more; it is drawn
-            //     from the same arcTopPath as the clip.
-            RosieDock(
-                hazeState = hazeState,
-                dark = dark,
-                dockStyle = dockStyle,
-                pillStyle = pillStyle,
-                dimScrim = dimScrim,
-                showIndicator = !pocketOpen,
-                paneIndex = DragEngine.paneIndex(pagerState.currentPage),
-                onOpenDrawer = {
-                    drawerOpen = true
-                    onLog("DRAWER opened from dock")
-                },
-                onTogglePocket = {
-                    pocketOpen = !pocketOpen
-                    onLog("POCKET open=$pocketOpen (dock button)")
-                },
-                onLaunchPhone = { onPhoneTap() },
-                onPhoneLongPress = {
-                    phonePickerOpen = true
-                    onLog("PHONE picker opened (long-press on the Phone pill)")
-                },
-                onRegister = { id, kind, rect -> register(id, kind, rect) },
-            )
         }
 
         // --- Edit / Remove pills while dragging: an OVERLAY, not a
@@ -1263,14 +1329,10 @@ fun HomeScreen(
         //     the drawer overlay, so they stay hidden while the drawer
         //     is still open and appear the moment it dismisses.
         if (dragging) {
-            val dockSagittaDp = arcSagittaDp(
-                LocalConfiguration.current.screenWidthDp.dp,
-                RosieTokens.ARC_RADIUS_DP,
-            )
             Row(
                 Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = RosieTokens.DOCK_HEIGHT_DP + dockSagittaDp + 8.dp)
+                    .padding(bottom = RosieTokens.DOCK_HEIGHT_DP + pocketSagittaDp + 8.dp)
                     .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
             ) {
@@ -1305,8 +1367,12 @@ fun HomeScreen(
                 hazeState = hazeState,
                 dark = dark,
                 drawerStyle = drawerStyle,
+                rowGestures = rowGestures,
+                // S4.6: the drawer list yields while a row long-press
+                // is pending, so the pending drag does not fight the
+                // list scroll for the finger.
+                scrollEnabled = pendingApp == null,
                 onRegister = { id, rect -> register(id, DragEngine.TargetKind.WORKSPACE_CELL, rect) },
-                onLaunchApp = onLaunchApp,
                 onClose = {
                     drawerOpen = false
                     onLog("DRAWER closed")
@@ -1357,6 +1423,7 @@ fun HomeScreen(
                 iconStats = iconStats,
                 savedPhoneLabel = savedPhoneLabel,
                 tiltOn = !signals.reduceMotion,
+                pocketLayoutText = pocketLayoutLine,
                 reduceMotion = signals.reduceMotion,
                 onOpenPhonePicker = {
                     phonePickerOpen = true
@@ -1961,6 +2028,7 @@ private fun MaterialDiagnostics(
     savedPhoneLabel: String?,
     tiltOn: Boolean,
     reduceMotion: Boolean,
+    pocketLayoutText: String,
     onOpenPhonePicker: () -> Unit,
     onCheckSlots: () -> Unit,
     onExportBackup: () -> Unit,
@@ -2014,6 +2082,11 @@ private fun MaterialDiagnostics(
             Text("Dialog blur: ${DIALOG_BLUR_RADIUS_PX}px (Window.setBackgroundBlurRadius)", fontSize = 13.sp, color = labelColor)
             // S4.5 (issue 6): tilt state on the face of Diagnostics.
             Text("3D tilt: ${if (tiltOn) "on" else "off"} (reduceMotion=$reduceMotion) — 40dp peek, 18°", fontSize = 13.sp, color = labelColor)
+            // S4.6: the measured Pocket laid-out rects (see HomeScreen
+            // pocketLayoutLine) — the number, not a construction claim.
+            if (pocketLayoutText.isNotEmpty()) {
+                Text(pocketLayoutText, fontSize = 13.sp, color = labelColor)
+            }
             Spacer(Modifier.height(8.dp))
             Text("Signals: ${signals.describe()}", fontSize = 13.sp, color = labelColor)
             Text(
@@ -2053,7 +2126,7 @@ private fun MaterialDiagnostics(
             )
             Spacer(Modifier.height(12.dp))
             // --- Launcher state (moved here from the drawer footer, S4.2) ---
-            Text("Rosie — 0.1.0-s4.5", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
+            Text("Rosie — 0.1.0-s4.6", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
             Text("Home role held: ${homeRoleHeld?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
             Text("Preferred Home: ${preferredHome?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
             Text("Apps listed: $appCount (profiles: $profilesSeen, private-space hidden: $privateAppsHidden)", fontSize = 13.sp, color = labelColor)
@@ -2109,9 +2182,9 @@ private fun WorkspacePane(
     byComponent: Map<String, RosieApp>,
     iconBitmaps: Map<String, Bitmap?>,
     appModel: AppModel,
+    rowGestures: RowGestureHandlers,
     hero: (@Composable () -> Unit)? = null,
     onRegister: (String, Rect) -> Unit,
-    onLaunchApp: (RosieApp) -> Unit,
 ) {
     // Icon labels sit directly on the wallpaper (no glass): white with a
     // soft shadow, so they read over bright and dark art alike. (On the
@@ -2136,7 +2209,13 @@ private fun WorkspacePane(
         // carousel is identified by the arc indicator only).
         if (pane == RosieTokens.HOME_PANE) {
             if (hero != null) {
-                hero()
+                // S4.6: the hero is a fixed 347dp tile centred in the
+                // PAGE — this wrapper Box centres it on the Column's
+                // centre, which is the page's centre (the Column is
+                // itself centred by its 16dp side padding), so the
+                // tile overflows the 331dp page by 8dp per side into
+                // the peek zones, as the audit prescribes.
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { hero() }
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -2155,14 +2234,45 @@ private fun WorkspacePane(
                         app != null -> app.label.toString()
                         else -> item.componentName.substringAfterLast("/")
                     }
+                    // S4.6: the row-local gesture (audit issue 6) — the
+                    // cell's own long-press detector + tap. rowRect is
+                    // the cell's laid-out rect in root coords, for the
+                    // drag machinery (which works in root coords).
+                    var rowRect by remember { mutableStateOf<Rect?>(null) }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .size(72.dp, 84.dp)
                             .onGloballyPositioned { coords ->
+                                rowRect = coords.boundsInRoot()
                                 onRegister("cell:$pane:$cell", coords.boundsInRoot())
                             }
-                            .clickable(enabled = app != null) { app?.let(onLaunchApp) },
+                            .then(
+                                if (app != null) {
+                                    Modifier
+                                        .pointerInput(app.component.flattenToString()) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = { offset ->
+                                                    rowGestures.onLongPressStart(
+                                                        app, "workspace", pane, cell,
+                                                        (rowRect?.topLeft ?: Offset.Zero) + offset,
+                                                    )
+                                                },
+                                                onDragEnd = { rowGestures.onDragEnd() },
+                                                onDragCancel = { rowGestures.onDragCancel() },
+                                                onDrag = { _, dragAmount -> rowGestures.onDrag(dragAmount) },
+                                            )
+                                        }
+                                        .combinedClickable(
+                                            onClick = { rowGestures.onTap(app) },
+                                            // Long-press is owned by the
+                                            // detector above (it starts
+                                            // the pending menu/drag); the
+                                            // tap must not fire after it.
+                                            onLongClick = { },
+                                        )
+                                } else Modifier
+                            ),
                     ) {
                         val bitmap = app?.let { iconBitmaps[it.component.flattenToString()] }
                         if (bitmap != null) {
@@ -2213,18 +2323,22 @@ private fun WorkspacePane(
 
 /** The Dock Pocket: second dock ABOVE the main dock, same height, empty by default.
  *
- * S4.5 geometry (S4.4 diagnosis, pinned arithmetic): the Pocket is an
- * ARC BAND whose bottom edge is the SAME 880dp circle as the dock's top
- * edge, shifted down by bandPx + sagitta (RosieArcBandShape) — so its
- * bottom arc lands exactly on the dock's top arc at every x. The
- * Pocket is FULL-WIDTH now (411dp chord, same as the dock — the 12dp
- * side inset from S4.2 was a builder choice, never Robert-approved,
- * and it left the Pocket's ends floating in grass). Its drawn height
- * is bandPx + 2 × sagitta (116.66dp); the call site wraps it at
- * bandPx + sagitta (92.33dp), so the glass extends one sagitta below
- * its layout box over the dock's transparent top corners. The shared-
- * coordinate test (ArcGeometryTest, S4.5) asserts the two arcs
- * coincide; the device frame is the real proof.
+ * Geometry: the Pocket is an ARC BAND whose bottom edge is the SAME
+ * 880dp circle as the dock's top edge, shifted down by bandPx + sagitta
+ * (RosieArcBandShape). The Pocket is FULL-WIDTH (411dp chord, same as
+ * the dock — the 12dp side inset from S4.2 was a builder choice, never
+ * Robert-approved, and it left the Pocket's ends floating in grass).
+ * Its drawn height is bandPx + 2 × sagitta (116.66dp).
+ *
+ * S4.6 (audit issue 7): the strip is laid out at the top of the
+ * shared Pocket/dock section Box with that full drawn height — no
+ * overflow, no requiredHeight trick — and the dock is placed at
+ * band + sagitta below it. Whether the two arcs meet is asserted on
+ * the LAID-OUT rects (S46WiredTest + the Diagnostics POCKET-LAYOUT
+ * line), not on a construction claim: the S4.5 shared-coordinate gate
+ * pinned the arc functions and still missed the ~11dp laid-out gap
+ * the S4.5 device frame showed. The measured deviation is what is
+ * reported; the device frame is the real proof.
  */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
@@ -2236,9 +2350,10 @@ private fun PocketStrip(
     dark: Boolean,
     dockStyle: GlassStyle?,
     dimScrim: Boolean,
+    rowGestures: RowGestureHandlers,
+    scrollEnabled: Boolean,
     onRegisterPocket: (Rect) -> Unit,
     onRegisterItem: (String, Rect) -> Unit,
-    onLaunchApp: (RosieApp) -> Unit,
 ) {
     val density = LocalDensity.current
     val labelColor = if (dark) Color.White else RosieTokens.SLOT_LABEL
@@ -2252,12 +2367,13 @@ private fun PocketStrip(
     Box(
         Modifier
             .fillMaxWidth()
-            // requiredHeight, not height: this Box is wrapped by the
-            // call site at band + sagitta, and the drawn band
-            // (band + 2×sagitta) must overflow one sagitta below that
-            // layout box. A plain height() would be clamped to the
-            // wrapper's max constraints; requiredHeight is not.
-            .requiredHeight(RosieTokens.DOCK_HEIGHT_DP + sagittaDp * 2)
+            // S4.6: plain height, not requiredHeight — the S4.5
+            // requiredHeight overflow (a 116.66dp drawn box in a
+            // 92.33dp wrapper) is gone with the explicit section Box:
+            // the parent is tall enough to contain the full drawn
+            // band, so the strip is laid out where it is drawn.
+            .height(RosieTokens.DOCK_HEIGHT_DP + sagittaDp * 2)
+            .testTag("pocketStrip")
             .clip(RosieArcBandShape(radiusPx, bandPx))
             // Bright-content dimming: a 35% black scrim UNDER the glass
             // when the wallpaper behind the dock is bright (S0 P7).
@@ -2307,17 +2423,45 @@ private fun PocketStrip(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                // S4.6: the Pocket row yields while a row long-press
+                // is pending, so the pending drag does not fight the
+                // row scroll for the finger.
+                userScrollEnabled = scrollEnabled,
             ) {
                 items(pocketItems, key = { it.componentName }) { item ->
                     val app = byComponent[item.componentName]
                     val label = if (item.label.isNotEmpty()) item.label else app?.label?.toString() ?: ""
+                    // S4.6: the row-local gesture (audit issue 6).
+                    var rowRect by remember { mutableStateOf<Rect?>(null) }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .onGloballyPositioned { coords ->
+                                rowRect = coords.boundsInRoot()
                                 onRegisterItem("pocketitem:${item.componentName}", coords.boundsInRoot())
                             }
-                            .clickable(enabled = app != null) { app?.let(onLaunchApp) },
+                            .then(
+                                if (app != null) {
+                                    Modifier
+                                        .pointerInput(item.componentName) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = { offset ->
+                                                    rowGestures.onLongPressStart(
+                                                        app, "pocket", -1, -1,
+                                                        (rowRect?.topLeft ?: Offset.Zero) + offset,
+                                                    )
+                                                },
+                                                onDragEnd = { rowGestures.onDragEnd() },
+                                                onDragCancel = { rowGestures.onDragCancel() },
+                                                onDrag = { _, dragAmount -> rowGestures.onDrag(dragAmount) },
+                                            )
+                                        }
+                                        .combinedClickable(
+                                            onClick = { rowGestures.onTap(app) },
+                                            onLongClick = { },
+                                        )
+                                } else Modifier
+                            ),
                     ) {
                         val bitmap = app?.let { iconBitmaps[it.component.flattenToString()] }
                         if (bitmap != null) {
@@ -2382,9 +2526,13 @@ private fun RosieDock(
     onLaunchPhone: () -> Unit,
     onPhoneLongPress: () -> Unit,
     onRegister: (String, DragEngine.TargetKind, Rect) -> Unit,
+    onLog: (String) -> Unit,
 ) {
     val density = LocalDensity.current
     val moveThresholdPx = with(density) { 24.dp.toPx() }
+    // S4.6: the Phone pill's hold affordance — set at 300ms into a
+    // hold, cleared on release / long-press (see the pill below).
+    var phoneHolding by remember { mutableStateOf(false) }
     // Dock chord = full screen width; the sagitta (and therefore the
     // dock height) is derived from the 880dp radius and that chord.
     val sagittaDp = arcSagittaDp(LocalConfiguration.current.screenWidthDp.dp, RosieTokens.ARC_RADIUS_DP)
@@ -2393,6 +2541,7 @@ private fun RosieDock(
         Modifier
             .fillMaxWidth()
             .height(RosieTokens.DOCK_HEIGHT_DP + sagittaDp)
+            .testTag("rosieDock")
             .onGloballyPositioned { coords ->
                 onRegister("dock", DragEngine.TargetKind.DOCK, coords.boundsInRoot())
             },
@@ -2437,13 +2586,31 @@ private fun RosieDock(
                     drawPath(arc, color = Color.White.copy(alpha = 0.35f), style = Stroke(width = 1.dp.toPx()))
                 }
                 // S4.5 (issue 5): the indicator is NOT blue any more.
-                // Line + dot wear the dock's own glass tints, slightly
-                // darker in light mode / lighter in dark mode.
+                // Line + segment wear the dock's own glass tints,
+                // slightly darker in light mode / lighter in dark mode.
+                // S4.6 (audit issue 5): NO DOT — the 10dp dot read as
+                // a bold spot on the 2dp line. The current page is a
+                // thicker SEGMENT (5dp) of the line itself, spanning
+                // that page's 1/7 of the arc (indicatorSegmentRange),
+                // drawn as a sub-path of the same circle.
                 val indicatorColor = if (dark) RosieTokens.INDICATOR_DARK else RosieTokens.INDICATOR_LIGHT
                 drawPath(arc, color = indicatorColor, style = Stroke(width = 2.dp.toPx()))
-                val t = paneIndex / 6f
-                val tick = arcPointAt(size.width, radiusPx, t)
-                drawCircle(color = indicatorColor, radius = 5.dp.toPx(), center = tick)
+                val (segT0, segT1) = indicatorSegmentRange(paneIndex)
+                val (arcStart, arcSweep) = arcTopAngles(size.width, radiusPx)
+                val segment = Path().apply {
+                    val p0 = arcPointAt(size.width, radiusPx, segT0)
+                    moveTo(p0.x, p0.y)
+                    arcTo(
+                        rect = Rect(
+                            size.width / 2f - radiusPx, 0f,
+                            size.width / 2f + radiusPx, 2f * radiusPx,
+                        ),
+                        startAngleDegrees = arcStart + segT0 * arcSweep,
+                        sweepAngleDegrees = (segT1 - segT0) * arcSweep,
+                        forceMoveTo = false,
+                    )
+                }
+                drawPath(segment, color = indicatorColor, style = Stroke(width = 5.dp.toPx()))
             }
         }
         // Slots sit at the bottom of the band (below the arch rise).
@@ -2478,6 +2645,18 @@ private fun RosieDock(
                 // the chosen dialer (or the picker); 650 ms hold
                 // re-opens the picker (pressHold — the same hold
                 // detector the flip clock's ring uses).
+                // S4.6 (audit issue 2): the tap and the long-press are
+                // SPLIT by an affordance, not by two detectors (two
+                // detectors on one node would re-introduce the
+                // consumption race the row-local fix removes): one
+                // pressHold, tap = release before 650 ms, hold = the
+                // picker — but at 300 ms the pill TINTS and the log
+                // says so, so a slow tap is warned before it can
+                // become a picker, and a release before 650 ms still
+                // calls. The wired-path test (S46WiredTest) pins the
+                // tap; the tap-path logs ("PHONE opened … (saved
+                // choice)" / "PHONE no saved choice" / "PHONE picker
+                // opened (long-press)") settle H1 vs H2 on device.
                 Box(
                     Modifier
                         .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -2494,12 +2673,27 @@ private fun RosieDock(
                                 )
                             },
                         )
-                        .border(1.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(50))
+                        .then(
+                            if (phoneHolding) {
+                                Modifier.background(Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
+                            } else Modifier
+                        )
+                        .border(
+                            1.dp,
+                            Color.White.copy(alpha = if (phoneHolding) 1f else 0.55f),
+                            RoundedCornerShape(50),
+                        )
                         .pressHold(
                             holdMs = RosieTokens.RING_HOLD_MS,
                             moveThresholdPx = moveThresholdPx,
                             onTap = onLaunchPhone,
                             onLongPress = onPhoneLongPress,
+                            affordanceMs = 300L,
+                            onHoldAffordance = {
+                                phoneHolding = true
+                                onLog("PHONE hold affordance (300ms — keep holding to change, release to call)")
+                            },
+                            onHoldEnd = { phoneHolding = false },
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
@@ -2582,8 +2776,9 @@ private fun DrawerOverlay(
     hazeState: HazeState,
     dark: Boolean,
     drawerStyle: GlassStyle?,
+    rowGestures: RowGestureHandlers,
+    scrollEnabled: Boolean,
     onRegister: (String, Rect) -> Unit,
-    onLaunchApp: (RosieApp) -> Unit,
     onClose: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     clockVisible: Boolean,
@@ -2645,15 +2840,51 @@ private fun DrawerOverlay(
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
+                // S4.6: the list yields while a row long-press is
+                // pending, so the pending drag does not fight the
+                // list scroll for the finger.
+                userScrollEnabled = scrollEnabled,
             ) {
                 items(apps, key = { it.component.flattenToString() }) { app ->
+                    // S4.6: the row-local gesture (audit issue 6) —
+                    // long-press reliably opens the menu / starts a
+                    // drag, a plain tap still launches. The row's
+                    // laid-out rect (root coords) converts the
+                    // detector's row-local offset for the drag
+                    // machinery. The menu open is logged by
+                    // onRowLongPressStart ("DRAG long-press pending …
+                    // (row-local)") and by openAppMenu ("MENU opened"),
+                    // both visible in Diagnostics — that is the
+                    // drawer-long-press observability line.
+                    var rowRect by remember { mutableStateOf<Rect?>(null) }
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .onGloballyPositioned { coords ->
+                                rowRect = coords.boundsInRoot()
                                 onRegister("drawer:${app.component.flattenToString()}", coords.boundsInRoot())
                             }
-                            .clickable { onLaunchApp(app) }
+                            .pointerInput(app.component.flattenToString()) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { offset ->
+                                        rowGestures.onLongPressStart(
+                                            app, "drawer", -1, -1,
+                                            (rowRect?.topLeft ?: Offset.Zero) + offset,
+                                        )
+                                    },
+                                    onDragEnd = { rowGestures.onDragEnd() },
+                                    onDragCancel = { rowGestures.onDragCancel() },
+                                    onDrag = { _, dragAmount -> rowGestures.onDrag(dragAmount) },
+                                )
+                            }
+                            .combinedClickable(
+                                onClick = { rowGestures.onTap(app) },
+                                // Long-press is owned by the detector
+                                // above (it starts the pending
+                                // menu/drag); the tap must not fire
+                                // after it.
+                                onLongClick = { },
+                            )
                             .padding(vertical = 6.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
