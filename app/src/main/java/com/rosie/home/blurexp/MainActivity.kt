@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -179,7 +180,9 @@ private fun BlurExpApp(activity: Activity, dProbe: String) {
     // the wallpaper actually on screen.
     val seedColor: Color? = remember(wallpaper) {
         try {
-            WallpaperColors.fromBitmap(currentBitmap)?.primaryColor?.let { Color(it) }
+            // WallpaperColors.getPrimaryColor() returns android.graphics.Color
+            // (not Int) — toArgb() bridges it to Compose Color.
+            WallpaperColors.fromBitmap(currentBitmap)?.primaryColor?.let { Color(it.toArgb()) }
         } catch (e: Exception) {
             Log.w(TAG, "fromBitmap failed: $e")
             null
@@ -208,7 +211,12 @@ private fun BlurExpApp(activity: Activity, dProbe: String) {
                 )
             }
             specularIntensity(0.48f)
-            edgeOutline(Color.Transparent, 0.dp)
+            // No edgeOutline call: Haze 2.1.0 has no edgeOutline API (it
+            // arrives in a later release — the guide's edgeOutline /
+            // rimHighlight are "Unreleased" post-2.1.0). Clear's built-in
+            // 0.7 dp black outline will therefore be visible in the
+            // experiment frames — record whether it reads as a dark ring.
+            // S0 can revisit (clip workaround / later Haze) if it does.
             hovered { lightingIntensity(0f); scale(1f) }
             focused { lightingIntensity(0f); scale(1f) }
             pressed { lightingIntensity(0f); scale(1f) }
@@ -246,8 +254,11 @@ private fun BlurExpApp(activity: Activity, dProbe: String) {
             if (wc == null) {
                 "WC null"
             } else {
-                "WC #${wc.primaryColor.toHex()} #${wc.secondaryColor.toHex()} " +
-                    "#${wc.tertiaryColor.toHex()} hints=${wc.colorHints}"
+                // getPrimaryColor() returns android.graphics.Color;
+                // secondary/tertiary are nullable Color.
+                "WC #${wc.primaryColor.toArgb().toHex()} " +
+                    "#${colorHex(wc.secondaryColor)} #${colorHex(wc.tertiaryColor)} " +
+                    "hints=${wc.colorHints}"
             }
         } catch (e: Exception) {
             "WC ERR ${e.javaClass.simpleName}"
@@ -545,7 +556,14 @@ private fun BlurExpApp(activity: Activity, dProbe: String) {
                                 },
                             )
                             .onGloballyPositioned { coords ->
-                                dockRect = coords.boundsInWindow()
+                                // boundsInWindow() is not in this Compose
+                                // version; position + size is equivalent.
+                                val pos = coords.positionInWindow()
+                                dockRect = Rect(
+                                    pos.x, pos.y,
+                                    pos.x + coords.size.width,
+                                    pos.y + coords.size.height,
+                                )
                             }
                             .pointerInput(Unit) {
                                 detectTapGestures(
@@ -619,6 +637,9 @@ private fun mixColors(a: Color, b: Color): Color {
 }
 
 private fun Int.toHex(): String = String.format("#%06X", this and 0xFFFFFF)
+
+/** Hex for a framework Color, or "null" when absent (secondary/tertiary). */
+private fun colorHex(c: AColor?): String = c?.toArgb()?.toHex() ?: "null"
 
 /** E1 — getDrawable() negative control. Expected: SecurityException (plan C4). */
 private fun runE1(wm: WallpaperManager): String {
