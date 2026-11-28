@@ -253,11 +253,11 @@ fun HomeScreen(
     }
 
     // --- edge paging while dragging (move items across panes) -------------
+    val edgePx = with(density) { 48.dp.toPx() }
     LaunchedEffect(dragging) {
         if (!dragging) return@LaunchedEffect
         while (dragging) {
             delay(120)
-            val edgePx = 48.dp.toPx()
             when {
                 dragOffset.x < edgePx -> {
                     val target = (pagerState.currentPage - 1).coerceAtLeast(0)
@@ -698,7 +698,7 @@ fun HomeScreen(
                 if (bitmap != null) {
                     Image(bitmap = bitmap.asImageBitmap(), contentDescription = app.label.toString(), modifier = Modifier.size(48.dp))
                 } else {
-                    Text(app.label.take(2).uppercase(), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(app.label.take(2).toString().uppercase(), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
