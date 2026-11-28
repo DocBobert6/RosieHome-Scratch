@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -354,10 +355,15 @@ fun FlipClockHero(
     // 8dp per side into the 40dp peek zones — harmless, it is a
     // floating tile over wallpaper. The centring is done by the
     // caller's wrapper Box (WorkspacePane); this Box only fixes the
-    // width. testTag "heroTile" is the S46WiredTest width check.
+    // width. REQUIRED width, not plain width(): a plain width(347.dp)
+    // is still clamped by the page's incoming maxWidth constraint
+    // (331dp on device, 240dp in the Robolectric harness) and would
+    // measure the page width — the S46WiredTest unclipped-width check
+    // caught exactly that (CI 46197707706). testTag "heroTile" is the
+    // S46WiredTest width check.
     Box(
         Modifier
-            .width(RosieTokens.HERO_WIDTH_DP)
+            .requiredWidth(RosieTokens.HERO_WIDTH_DP)
             .testTag("heroTile")
             .clip(RoundedCornerShape(RosieTokens.CLOCK_TILE_RADIUS_DP))
             .then(

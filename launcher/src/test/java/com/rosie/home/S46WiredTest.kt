@@ -188,6 +188,10 @@ class S46WiredTest {
         composeRule.mainClock.advanceTimeBy(700)
         composeRule.onNodeWithText("Other App").performTouchInput { up() }
         composeRule.waitForIdle()
+        // Diagnostic: the full assertion message below only prints if
+        // this assertIsDisplayed passes; print the log first so a
+        // failure still shows whether the long-press fired at all.
+        println("S46-DIAG menu logLines=$logLines")
         composeRule.onNodeWithText("Add to home").assertIsDisplayed()
         assertTrue(
             "long-press must log the row-local pending line, got: $logLines",
