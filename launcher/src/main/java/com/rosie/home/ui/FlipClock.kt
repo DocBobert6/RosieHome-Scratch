@@ -42,10 +42,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.awaitFirstDown
-import androidx.compose.ui.input.pointer.awaitPointerEvent
-import androidx.compose.ui.input.pointer.awaitPointerEventScope
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
+// NOTE: awaitPointerEventScope is a member of PointerInputScope and
+// awaitPointerEvent a member of AwaitPointerEventScope — neither is
+// imported (CI 46173969108: importing them from ui.input.pointer is
+// an "Unresolved reference" error). Only awaitFirstDown needs an
+// import, from foundation.gestures.
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
