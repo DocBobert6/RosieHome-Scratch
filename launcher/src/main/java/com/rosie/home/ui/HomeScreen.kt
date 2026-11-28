@@ -1679,7 +1679,7 @@ private fun DrawerOverlay(
                 // --- Rosie controls (S1 flows, kept working) --------------
                 item {
                     Spacer(Modifier.height(16.dp))
-                    Text("Rosie — 0.1.0-s4", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
+                    Text("Rosie — 0.1.0-s4.1", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = labelColor)
                     Text("Home role held: ${homeRoleHeld?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
                     Text("Preferred Home: ${preferredHome?.toString() ?: "…"}", fontSize = 13.sp, color = labelColor)
                     Text("Apps listed: $appCount (profiles: $profilesSeen, private-space hidden: $privateAppsHidden)", fontSize = 13.sp, color = labelColor)

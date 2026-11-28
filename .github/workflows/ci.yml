@@ -24,6 +24,10 @@ jobs:
           gradle-version: "9.6.0"
       - name: Build debug APKs
         run: ./gradlew :app:assembleDebug :spike:assembleDebug :launcher:assembleDebug --stacktrace
+      - name: Manifest-to-dex gate (S4 launch-crash regression — PERMANENT, never remove to get a build green)
+        run: python3 tools/check_manifest_dex.py --manifest launcher/src/main/AndroidManifest.xml --apk launcher/build/outputs/apk/debug/launcher-debug.apk --package com.rosie.home
+      - name: Startup gate (Robolectric — PERMANENT, never remove to get a build green)
+        run: ./gradlew :launcher:testDebugUnitTest --stacktrace
       - name: Upload experiment APK artifact
         uses: actions/upload-artifact@v4
         with:

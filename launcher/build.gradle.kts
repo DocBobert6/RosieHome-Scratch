@@ -26,8 +26,8 @@ android {
         applicationId = "com.rosie.home"
         minSdk = 31
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.1.0-s4"
+        versionCode = 5
+        versionName = "0.1.0-s4.1"
     }
 
     buildTypes {
@@ -43,6 +43,13 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    // Startup gate (StartupGateTest, Robolectric): without this,
+    // Robolectric never gets the resource table and the gate silently
+    // tests nothing (Marlow lesson, 2026-11-26). PERMANENT.
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 }
 
@@ -74,4 +81,13 @@ dependencies {
     implementation("dev.chrisbanes.haze:haze:2.1.0")
     implementation("dev.chrisbanes.haze:haze-blur:2.1.0")
     implementation("dev.chrisbanes.haze:haze-glass:2.1.0")
+
+    // Startup gate (StartupGateTest — PERMANENT, same class as
+    // HowlingDog's MainActivityStartupTest). Robolectric 4.14.1, SDK
+    // pinned to 35 in the test.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4:1.12.1")
+    debugImplementation("androidx.compose.ui:ui-test-manifest:1.12.1")
 }

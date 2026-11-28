@@ -8,7 +8,7 @@
          No network, no wallpaper-read, no MANAGE_EXTERNAL_STORAGE. -->
 
     <application
-        android:name=".RosieApp"
+        android:name=".crash.RosieApp"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
