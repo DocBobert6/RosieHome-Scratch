@@ -50,18 +50,22 @@ android {
     // tests nothing (Marlow lesson, 2026-11-26). PERMANENT.
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        // S4.6: make unit-test failures debuggable from the CI console
-        // log — print the full assertion message (the wired tests put
-        // the Diagnostics logLines in theirs) and test stdout.
-        // Without this, a failing Robolectric test shows only its line
-        // number and the cause stays in the un-uploaded XML report.
-        unitTests.all {
-            testLogging {
-                events("failed")
-                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
-                showStandardStreams = true
-            }
-        }
+    }
+}
+
+// S4.6: make unit-test failures debuggable from the CI console log —
+// print the full assertion message (the wired tests put the
+// Diagnostics logLines in theirs) and test stdout. Without this, a
+// failing Robolectric test shows only its line number and the cause
+// stays in the un-uploaded XML report. (First attempt put testLogging
+// inside testOptions.unitTests.all, which this AGP's Kotlin DSL does
+// not resolve — CI 46198327141; tasks.withType<Test> is the form
+// that compiles.)
+tasks.withType<org.gradle.api.tasks.testing.Test> {
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        showStandardStreams = true
     }
 }
 
