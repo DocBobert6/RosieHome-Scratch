@@ -7,8 +7,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -177,7 +177,16 @@ class S46WiredTest {
     @Test
     fun drawerRowLongPressOpensMenu() {
         openDrawerWithApps()
-        composeRule.onNodeWithText("Other App").performTouchInput { longClick() }
+        // Hold the row down across two injection blocks: the 500ms
+        // long-press timeout is a MAIN-clock delay, and the main clock
+        // does not advance during performTouchInput (advanceEventTime
+        // only moves the event clock — CI 46196800454 proved
+        // longClick() never fires the detector here). Advancing the
+        // main clock 700ms fires the long-press (500ms) and then the
+        // 200ms pending timer, so the menu opens while still held.
+        composeRule.onNodeWithText("Other App").performTouchInput { down(center) }
+        composeRule.mainClock.advanceTimeBy(700)
+        composeRule.onNodeWithText("Other App").performTouchInput { up() }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Add to home").assertIsDisplayed()
         assertTrue(
@@ -193,9 +202,12 @@ class S46WiredTest {
     @Test
     fun drawerRowLongPressDragStartsDrag() {
         openDrawerWithApps()
+        composeRule.onNodeWithText("Other App").performTouchInput { down(center) }
+        // 600ms: past the 500ms long-press (pending) but before the
+        // 200ms pending timer would open the menu at 700ms — the move
+        // below must win the race and start the drag instead.
+        composeRule.mainClock.advanceTimeBy(600)
         composeRule.onNodeWithText("Other App").performTouchInput {
-            down(center)
-            advanceEventTime(700)
             moveBy(Offset(0f, 120f))
             up()
         }
@@ -217,9 +229,9 @@ class S46WiredTest {
         composeRule.waitUntil(5000) {
             composeRule.onAllNodesWithText("Other App").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithText("Other App").performTouchInput { down(center) }
+        composeRule.mainClock.advanceTimeBy(600)
         composeRule.onNodeWithText("Other App").performTouchInput {
-            down(center)
-            advanceEventTime(700)
             moveBy(Offset(0f, 120f))
             up()
         }
@@ -235,11 +247,14 @@ class S46WiredTest {
     @Test
     fun heroWidthIs347dpCentredOnThePage() {
         render(listOf(dialer(), otherApp()))
-        val bounds = composeRule.onNodeWithTag("heroTile").getBoundsInRoot()
+        // getBoundsInRoot() is root-CLIPPED: the 347dp hero
+        // overflows the ~320dp Robolectric screen and would read
+        // ~320. The laid-out width is the unclipped bounds.
+        val bounds = composeRule.onNodeWithTag("heroTile").getUnclippedBoundsInRoot()
         assertEquals(347f, bounds.width.value, 2f)
         // Centred on the page (which is centred in the viewport):
         // the hero centre is the screen centre.
-        val rootWidth = composeRule.onRoot().getBoundsInRoot().width
+        val rootWidth = composeRule.onRoot().getUnclippedBoundsInRoot().width
         assertEquals(rootWidth.value / 2f, ((bounds.left + bounds.right) / 2).value, 2f)
     }
 

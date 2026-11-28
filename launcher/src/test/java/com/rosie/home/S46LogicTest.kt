@@ -1,7 +1,6 @@
 package com.rosie.home
 
 import androidx.compose.ui.unit.dp
-import com.rosie.home.ui.TiltValues
 import com.rosie.home.ui.easedTilt
 import com.rosie.home.ui.heroOverflowPerSideDp
 import com.rosie.home.ui.indicatorSegmentRange
@@ -49,9 +48,23 @@ class S46LogicTest {
 
     @Test
     fun easedTiltEndpointsAreExact() {
-        assertEquals(TiltValues(0f, 1f, 1f), easedTilt(0f))
-        assertEquals(TiltValues(-18f, 0.92f, 0.75f), easedTilt(1f))
-        assertEquals(TiltValues(18f, 0.92f, 0.75f), easedTilt(-1f))
+        // Component-wise with a delta, NOT data-class equality:
+        // easedTilt(0f) computes -18f * 1f * 0f = -0.0f, and
+        // Float.equals(-0.0f, 0.0f) is FALSE even though -0.0f == 0.0f
+        // (data-class equals uses equals()). The -0.0f is harmless on
+        // device; the test must not trip on it.
+        val zero = easedTilt(0f)
+        assertEquals(0f, zero.rotationY, 0.001f)
+        assertEquals(1f, zero.scale, 0.001f)
+        assertEquals(1f, zero.alpha, 0.001f)
+        val one = easedTilt(1f)
+        assertEquals(-18f, one.rotationY, 0.001f)
+        assertEquals(0.92f, one.scale, 0.001f)
+        assertEquals(0.75f, one.alpha, 0.001f)
+        val negOne = easedTilt(-1f)
+        assertEquals(18f, negOne.rotationY, 0.001f)
+        assertEquals(0.92f, negOne.scale, 0.001f)
+        assertEquals(0.75f, negOne.alpha, 0.001f)
     }
 
     @Test
@@ -122,10 +135,16 @@ class S46LogicTest {
 
     @Test
     fun indicatorSegmentCentresAreThePaneTicks() {
-        for (pane in 0..6) {
+        // Interior panes only: the end panes are clamped half-segments
+        // whose centres sit at 1/24 and 23/24, not at 0 and 1.
+        for (pane in 1..5) {
             val (t0, t1) = indicatorSegmentRange(pane)
             assertEquals("pane $pane centre", pane / 6f, (t0 + t1) / 2f, 0.001f)
         }
+        val first = indicatorSegmentRange(0)
+        assertEquals(1f / 24f, (first.first + first.second) / 2f, 0.001f)
+        val last = indicatorSegmentRange(6)
+        assertEquals(1f - 1f / 24f, (last.first + last.second) / 2f, 0.001f)
     }
 
     @Test
